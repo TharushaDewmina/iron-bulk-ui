@@ -1,7 +1,16 @@
 import { useState, useEffect } from 'react';
-import { Flame, Beef, Calendar, PlusCircle, Trash2 } from 'lucide-react';
+import { Flame, Beef, Calendar, PlusCircle, Trash2, Zap, BookmarkPlus, X } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
+
+const DEFAULT_PRESETS = [
+  { id: 'rice', foodName: 'Cooked White Rice', grams: 300, calories: 390, proteinG: 8, carbsG: 84, fatsG: 1 },
+  { id: 'chicken', foodName: 'Cooked Chicken Breast', grams: 150, calories: 248, proteinG: 46, carbsG: 0, fatsG: 5.4 },
+  { id: 'dhal', foodName: 'Dhal Curry', grams: 150, calories: 175, proteinG: 9, carbsG: 24, fatsG: 4.5 },
+  { id: 'eggs', foodName: 'Fried Eggs (2 Large)', grams: 110, calories: 195, proteinG: 12.6, carbsG: 1, fatsG: 15 },
+  { id: 'oats', foodName: 'Oats + Samaposha Bowl', grams: 100, calories: 385, proteinG: 14, carbsG: 63, fatsG: 8 },
+  { id: 'crackers', foodName: 'Cream Crackers + Butter', grams: 60, calories: 295, proteinG: 4.5, carbsG: 36, fatsG: 14.5 },
+];
 
 export default function MacroDashboard() {
   const { user } = useAuth();
@@ -17,6 +26,20 @@ export default function MacroDashboard() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [presetNotice, setPresetNotice] = useState('');
+
+  // Custom user-saved presets persisted in localStorage
+  const [customPresets, setCustomPresets] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ironbulk_custom_presets');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Tracks active preset base ratios so editing grams scales macros automatically
+  const [activePresetBase, setActivePresetBase] = useState(null);
 
   // Form state matching MealLogRequest.java
   const [mealForm, setMealForm] = useState({
@@ -45,14 +68,89 @@ export default function MacroDashboard() {
     fetchDailyMeals(selectedDate);
   }, [selectedDate]);
 
+  const roundOne = (val) => Math.round(val * 10) / 10;
+
+  const handleSelectPreset = (preset) => {
+    setPresetNotice('');
+    setActivePresetBase({
+      grams: preset.grams,
+      calories: preset.calories,
+      proteinG: preset.proteinG,
+      carbsG: preset.carbsG,
+      fatsG: preset.fatsG,
+    });
+    setMealForm({
+      foodName: preset.foodName,
+      grams: String(preset.grams),
+      calories: String(preset.calories),
+      proteinG: String(preset.proteinG),
+      carbsG: String(preset.carbsG),
+      fatsG: String(preset.fatsG),
+    });
+  };
+
   const handleInputChange = (e) => {
-    setMealForm({ ...mealForm, [e.target.name]: e.target.value });
+    const { name, value } = e.target;
+    setPresetNotice('');
+
+    // Auto-scale macros proportionally when grams change on an active preset
+    if (name === 'grams' && activePresetBase && Number(value) > 0) {
+      const ratio = Number(value) / activePresetBase.grams;
+      setMealForm({
+        ...mealForm,
+        grams: value,
+        calories: String(Math.round(activePresetBase.calories * ratio)),
+        proteinG: String(roundOne(activePresetBase.proteinG * ratio)),
+        carbsG: String(roundOne(activePresetBase.carbsG * ratio)),
+        fatsG: String(roundOne(activePresetBase.fatsG * ratio)),
+      });
+      return;
+    }
+
+    // If user manually edits foodName or macro fields, detach auto-scaling lock
+    if (name !== 'grams') {
+      setActivePresetBase(null);
+    }
+
+    setMealForm({ ...mealForm, [name]: value });
+  };
+
+  const handleSaveCustomPreset = () => {
+    if (!mealForm.foodName.trim() || !mealForm.grams || mealForm.calories === '' || mealForm.proteinG === '') {
+      setError('Fill in Food Name, Grams, Calories, and Protein before saving a preset.');
+      return;
+    }
+
+    setError('');
+    const newPreset = {
+      id: `custom-${Date.now()}`,
+      foodName: mealForm.foodName.trim(),
+      grams: Number(mealForm.grams),
+      calories: Number(mealForm.calories),
+      proteinG: Number(mealForm.proteinG),
+      carbsG: Number(mealForm.carbsG || 0),
+      fatsG: Number(mealForm.fatsG || 0),
+      isCustom: true,
+    };
+
+    const updated = [...customPresets, newPreset];
+    setCustomPresets(updated);
+    localStorage.setItem('ironbulk_custom_presets', JSON.stringify(updated));
+    setPresetNotice(`Saved "${newPreset.foodName}" (${newPreset.grams}g) to quick presets.`);
+  };
+
+  const handleDeleteCustomPreset = (e, presetId) => {
+    e.stopPropagation();
+    const updated = customPresets.filter((p) => p.id !== presetId);
+    setCustomPresets(updated);
+    localStorage.setItem('ironbulk_custom_presets', JSON.stringify(updated));
   };
 
   const handleAddMeal = async (e) => {
     e.preventDefault();
     setSubmitting(true);
     setError('');
+    setPresetNotice('');
 
     try {
       await axiosClient.post('/meals', {
@@ -66,6 +164,7 @@ export default function MacroDashboard() {
       });
 
       // Reset form and refresh daily totals
+      setActivePresetBase(null);
       setMealForm({
         foodName: '',
         grams: '',
@@ -107,6 +206,8 @@ export default function MacroDashboard() {
   const caloriePercent = Math.min(100, Math.round((consumedCalories / calorieGoal) * 100));
   const proteinPercent = Math.min(100, Math.round((consumedProtein / proteinGoal) * 100));
 
+  const allPresets = [...DEFAULT_PRESETS, ...customPresets];
+
   return (
     <div className="space-y-6">
       {/* Top Bar: Title & Date Picker */}
@@ -131,6 +232,13 @@ export default function MacroDashboard() {
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400">
           {error}
+        </div>
+      )}
+
+      {/* Preset Saved Notice */}
+      {presetNotice && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-sm text-emerald-400">
+          {presetNotice}
         </div>
       )}
 
@@ -180,9 +288,48 @@ export default function MacroDashboard() {
         onSubmit={handleAddMeal}
         className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4"
       >
-        <h3 className="text-sm font-semibold text-white uppercase tracking-wider">
-          Log Weighed Food
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-white uppercase tracking-wider">
+            Log Weighed Food
+          </h3>
+          {activePresetBase && (
+            <span className="text-[11px] text-amber-400">
+              Auto-scaling macros from {activePresetBase.grams}g preset
+            </span>
+          )}
+        </div>
+
+        {/* Quick-Add Staple Meal Presets */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-400">
+            <Zap className="w-3.5 h-3.5 text-amber-500" />
+            <span>Quick-Add Staples (Click to Fill &amp; Scale Grams)</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {allPresets.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleSelectPreset(preset)}
+                className="group flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 hover:border-amber-500/50 text-xs text-zinc-200 transition cursor-pointer"
+              >
+                <span className="font-medium">{preset.foodName}</span>
+                <span className="text-zinc-500">
+                  {preset.grams}g • {preset.calories} kcal
+                </span>
+                {preset.isCustom && (
+                  <span
+                    onClick={(e) => handleDeleteCustomPreset(e, preset.id)}
+                    title="Remove custom preset"
+                    className="ml-1 p-0.5 rounded hover:bg-red-500/20 text-zinc-500 hover:text-red-400"
+                  >
+                    <X className="w-3 h-3" />
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-3">
           <div className="md:col-span-2">
@@ -253,8 +400,8 @@ export default function MacroDashboard() {
           </div>
         </div>
 
-        {/* Optional Carbs & Fats Row */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+        {/* Optional Carbs, Fats & Save Preset Row */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 items-end">
           <div>
             <label className="block text-[11px] text-zinc-400 uppercase mb-1">Carbs (g) - Opt</label>
             <input
@@ -280,6 +427,16 @@ export default function MacroDashboard() {
               onChange={handleInputChange}
               className="w-full px-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500"
             />
+          </div>
+          <div className="col-span-2 flex sm:justify-end">
+            <button
+              type="button"
+              onClick={handleSaveCustomPreset}
+              className="px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-amber-500" />
+              <span>Save Current as Preset</span>
+            </button>
           </div>
         </div>
       </form>
