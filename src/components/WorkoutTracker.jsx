@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import {
   Dumbbell,
   Plus,
@@ -7,6 +7,9 @@ import {
   Calendar,
   Layers,
   CheckCircle2,
+  Search,
+  Filter,
+  RotateCcw,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -40,6 +43,10 @@ export default function WorkoutTracker() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  // History filter state
+  const [splitFilter, setSplitFilter] = useState('ALL');
+  const [exerciseQuery, setExerciseQuery] = useState('');
 
   const fetchWorkouts = async () => {
     setLoading(true);
@@ -98,6 +105,49 @@ export default function WorkoutTracker() {
   const volumeDiff = previousSameSplit
     ? liveSessionVolume - (previousSameSplit.totalVolumeKg || 0)
     : null;
+
+  // Filter workout sessions by splitType and exerciseName
+  const filteredWorkouts = useMemo(() => {
+    const query = exerciseQuery.trim().toLowerCase();
+
+    return workouts.filter((workout) => {
+      const matchesSplit = splitFilter === 'ALL' || workout.splitType === splitFilter;
+      if (!matchesSplit) return false;
+
+      if (!query) return true;
+
+      const matchesExercise = workout.sets?.some((s) =>
+        s.exerciseName?.toLowerCase().includes(query)
+      );
+      const matchesNotes = workout.notes?.toLowerCase().includes(query);
+
+      return matchesExercise || matchesNotes;
+    });
+  }, [workouts, splitFilter, exerciseQuery]);
+
+  // Aggregate metrics across currently visible/filtered workouts
+  const filteredMetrics = useMemo(() => {
+    const totalVolume = filteredWorkouts.reduce(
+      (sum, w) => sum + (Number(w.totalVolumeKg) || 0),
+      0
+    );
+    const totalSetsCount = filteredWorkouts.reduce(
+      (sum, w) => sum + (w.sets?.length || 0),
+      0
+    );
+    return {
+      sessionsCount: filteredWorkouts.length,
+      totalSetsCount,
+      totalVolume,
+    };
+  }, [filteredWorkouts]);
+
+  const hasActiveFilters = splitFilter !== 'ALL' || exerciseQuery.trim() !== '';
+
+  const resetFilters = () => {
+    setSplitFilter('ALL');
+    setExerciseQuery('');
+  };
 
   const handleSaveWorkout = async (e) => {
     e.preventDefault();
@@ -357,25 +407,110 @@ export default function WorkoutTracker() {
         </button>
       </form>
 
-      {/* Workout History & Volume Comparison */}
+      {/* Workout History, Filters & Volume Comparison */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
-        <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
-          <Layers className="w-4 h-4 text-amber-500" />
-          Logged Sessions ({workouts.length})
-        </h3>
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+            <Layers className="w-4 h-4 text-amber-500" />
+            Logged Sessions ({filteredWorkouts.length}
+            {hasActiveFilters ? ` of ${workouts.length}` : ''})
+          </h3>
+
+          {/* Exercise / Notes Search */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 sm:w-64">
+              <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Filter by exercise or note..."
+                value={exerciseQuery}
+                onChange={(e) => setExerciseQuery(e.target.value)}
+                className="w-full pl-8 pr-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                title="Reset filters"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
+                <span>Reset</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Split Filter Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="flex items-center gap-1 text-[11px] uppercase text-zinc-500 mr-1">
+            <Filter className="w-3 h-3 text-amber-500" />
+            Split:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSplitFilter('ALL')}
+            className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+              splitFilter === 'ALL'
+                ? 'bg-amber-500 text-zinc-950 font-semibold'
+                : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+            }`}
+          >
+            All
+          </button>
+          {SPLIT_OPTIONS.map((opt) => (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => setSplitFilter(opt.value)}
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                splitFilter === opt.value
+                  ? 'bg-amber-500 text-zinc-950 font-semibold'
+                  : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Filtered Volume Summary Strip */}
+        {!loading && workouts.length > 0 && (
+          <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <div>
+              <p className="text-[10px] uppercase text-zinc-500">Matching Sessions</p>
+              <p className="text-sm font-bold text-white">{filteredMetrics.sessionsCount}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-zinc-500">Total Working Sets</p>
+              <p className="text-sm font-bold text-white">{filteredMetrics.totalSetsCount}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-zinc-500">Combined Tonnage</p>
+              <p className="text-sm font-bold text-amber-400">
+                {filteredMetrics.totalVolume.toLocaleString()} kg
+              </p>
+            </div>
+          </div>
+        )}
 
         {loading ? (
           <p className="text-sm text-zinc-400">Loading workout history...</p>
-        ) : workouts.length === 0 ? (
+        ) : filteredWorkouts.length === 0 ? (
           <p className="text-sm text-zinc-500">
-            No workouts logged yet. Log your first session above to start tracking progressive overload!
+            {workouts.length === 0
+              ? 'No workouts logged yet. Log your first session above to start tracking progressive overload!'
+              : 'No logged sessions match your current split or exercise filter.'}
           </p>
         ) : (
           <div className="space-y-3">
-            {workouts.map((workout, idx) => {
-              // Compare against the next older session of the same splitType
+            {filteredWorkouts.map((workout) => {
+              // Compare against the next older session of the same splitType in full history
+              const fullIdx = workouts.findIndex((w) => w.id === workout.id);
               const olderSameSplit = workouts
-                .slice(idx + 1)
+                .slice(fullIdx + 1)
                 .find((w) => w.splitType === workout.splitType);
               const overloadDelta = olderSameSplit
                 ? (workout.totalVolumeKg || 0) - (olderSameSplit.totalVolumeKg || 0)
@@ -396,7 +531,7 @@ export default function WorkoutTracker() {
                         {workout.workoutDate}
                       </span>
                       <span className="text-xs font-semibold text-white">
-                        • Total Volume: {(workout.totalVolumeKg || 0).toLocaleString()} kg
+                        Total Volume: {(workout.totalVolumeKg || 0).toLocaleString()} kg
                       </span>
                       {overloadDelta !== null && (
                         <span
