@@ -10,6 +10,7 @@ import {
   Search,
   Filter,
   RotateCcw,
+  Activity,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -21,6 +22,8 @@ const SPLIT_OPTIONS = [
   { value: 'LEGS', label: 'Legs' },
   { value: 'FULL_BODY', label: 'Full Body' },
 ];
+
+const normalizeExerciseKey = (name) => (name || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
 export default function WorkoutTracker() {
   const getTodayLocal = () => {
@@ -48,6 +51,9 @@ export default function WorkoutTracker() {
   const [splitFilter, setSplitFilter] = useState('ALL');
   const [exerciseQuery, setExerciseQuery] = useState('');
 
+  // Exercise-specific progression state
+  const [selectedExerciseKey, setSelectedExerciseKey] = useState('');
+
   const fetchWorkouts = async () => {
     setLoading(true);
     setError('');
@@ -65,6 +71,132 @@ export default function WorkoutTracker() {
   useEffect(() => {
     fetchWorkouts();
   }, []);
+
+  // Build unique exercise options from logged workouts
+  const availableExercises = useMemo(() => {
+    const map = new Map();
+
+    workouts.forEach((workout) => {
+      workout.sets?.forEach((s) => {
+        const cleanLabel = (s.exerciseName || '').trim().replace(/\s+/g, ' ');
+        const key = normalizeExerciseKey(cleanLabel);
+        if (!key) return;
+
+        if (!map.has(key)) {
+          map.set(key, { key, label: cleanLabel, sessionCount: 0 });
+        }
+      });
+    });
+
+    // Count distinct sessions per normalized exercise
+    map.forEach((entry, key) => {
+      const count = workouts.filter((w) =>
+        w.sets?.some((s) => normalizeExerciseKey(s.exerciseName) === key)
+      ).length;
+      entry.sessionCount = count;
+    });
+
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [workouts]);
+
+  // Keep selectedExerciseKey valid whenever availableExercises updates
+  useEffect(() => {
+    if (availableExercises.length === 0) {
+      setSelectedExerciseKey('');
+      return;
+    }
+    const stillExists = availableExercises.some((ex) => ex.key === selectedExerciseKey);
+    if (!stillExists) {
+      setSelectedExerciseKey(availableExercises[0].key);
+    }
+  }, [availableExercises, selectedExerciseKey]);
+
+  // Compute progression entries and peak metrics for the selected exercise
+  const exerciseProgression = useMemo(() => {
+    if (!selectedExerciseKey) {
+      return {
+        label: '',
+        topWeightKg: 0,
+        bestSetVolumeKg: 0,
+        totalLiftVolumeKg: 0,
+        entries: [],
+      };
+    }
+
+    const matchedExercise = availableExercises.find((ex) => ex.key === selectedExerciseKey);
+    const label = matchedExercise?.label || selectedExerciseKey;
+
+    // Filter sessions that include this exercise (assumes workouts are newest-first or chronological)
+    const sessionsWithLift = workouts
+      .map((workout) => {
+        const matchingSets = (workout.sets || []).filter(
+          (s) => normalizeExerciseKey(s.exerciseName) === selectedExerciseKey
+        );
+        if (matchingSets.length === 0) return null;
+
+        const liftVolumeKg = matchingSets.reduce(
+          (sum, s) => sum + (Number(s.weightKg) || 0) * (Number(s.reps) || 0),
+          0
+        );
+        const topWeightKg = matchingSets.reduce(
+          (max, s) => Math.max(max, Number(s.weightKg) || 0),
+          0
+        );
+        const bestSet = matchingSets.reduce((best, s) => {
+          const vol = (Number(s.weightKg) || 0) * (Number(s.reps) || 0);
+          const bestVol = best ? (Number(best.weightKg) || 0) * (Number(best.reps) || 0) : -1;
+          return vol > bestVol ? s : best;
+        }, null);
+
+        return {
+          workoutId: workout.id,
+          workoutDate: workout.workoutDate,
+          splitType: workout.splitType,
+          sets: matchingSets,
+          liftVolumeKg,
+          topWeightKg,
+          bestSet,
+        };
+      })
+      .filter(Boolean);
+
+    let topWeightKg = 0;
+    let bestSetVolumeKg = 0;
+    let totalLiftVolumeKg = 0;
+
+    sessionsWithLift.forEach((item) => {
+      totalLiftVolumeKg += item.liftVolumeKg;
+      if (item.topWeightKg > topWeightKg) {
+        topWeightKg = item.topWeightKg;
+      }
+      const itemBestVol = item.bestSet
+        ? (Number(item.bestSet.weightKg) || 0) * (Number(item.bestSet.reps) || 0)
+        : 0;
+      if (itemBestVol > bestSetVolumeKg) {
+        bestSetVolumeKg = itemBestVol;
+      }
+    });
+
+    // Attach delta vs previous appearance of this exercise (in full history order)
+    const entries = sessionsWithLift.map((item, idx) => {
+      const olderEntry = sessionsWithLift[idx + 1];
+      const volumeDelta = olderEntry ? item.liftVolumeKg - olderEntry.liftVolumeKg : null;
+      const weightDelta = olderEntry ? item.topWeightKg - olderEntry.topWeightKg : null;
+      return {
+        ...item,
+        volumeDelta,
+        weightDelta,
+      };
+    });
+
+    return {
+      label,
+      topWeightKg,
+      bestSetVolumeKg,
+      totalLiftVolumeKg,
+      entries,
+    };
+  }, [workouts, availableExercises, selectedExerciseKey]);
 
   // Add another set row (copies previous exercise name & increments setNumber automatically)
   const handleAddSetRow = () => {
@@ -406,6 +538,138 @@ export default function WorkoutTracker() {
           <span>{submitting ? 'Saving Workout...' : 'Save Workout Session'}</span>
         </button>
       </form>
+
+      {/* Exercise-Specific Progression Tracker */}
+      <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+              <Activity className="w-4 h-4 text-amber-500" />
+              Exercise Progression Tracker
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Track top load, best set volume, and session-by-session progression per lift
+            </p>
+          </div>
+
+          {availableExercises.length > 0 && (
+            <select
+              value={selectedExerciseKey}
+              onChange={(e) => setSelectedExerciseKey(e.target.value)}
+              className="px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-xs sm:text-sm text-white focus:outline-none focus:border-amber-500"
+            >
+              {availableExercises.map((ex) => (
+                <option key={ex.key} value={ex.key}>
+                  {ex.label} ({ex.sessionCount} {ex.sessionCount === 1 ? 'session' : 'sessions'})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {loading ? (
+          <p className="text-sm text-zinc-400">Loading lift telemetry...</p>
+        ) : availableExercises.length === 0 ? (
+          <p className="text-sm text-zinc-500">
+            Log at least one workout set to start tracking exercise-specific progression.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {/* Lift Peak & Cumulative Telemetry */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+                <p className="text-[10px] uppercase text-zinc-500">All-Time Top Weight</p>
+                <p className="text-base font-bold text-white mt-0.5">
+                  {exerciseProgression.topWeightKg} kg
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+                <p className="text-[10px] uppercase text-zinc-500">Best Single-Set Volume</p>
+                <p className="text-base font-bold text-emerald-400 mt-0.5">
+                  {exerciseProgression.bestSetVolumeKg.toLocaleString()} kg
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+                <p className="text-[10px] uppercase text-zinc-500">
+                  Total {exerciseProgression.label} Tonnage
+                </p>
+                <p className="text-base font-bold text-amber-400 mt-0.5">
+                  {exerciseProgression.totalLiftVolumeKg.toLocaleString()} kg
+                </p>
+              </div>
+            </div>
+
+            {/* Session-by-Session Progression Rows */}
+            <div className="space-y-2.5">
+              {exerciseProgression.entries.map((entry) => (
+                <div
+                  key={`${entry.workoutId}-${entry.workoutDate}`}
+                  className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-white">
+                        {entry.workoutDate}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-bold text-amber-400">
+                        {entry.splitType}
+                      </span>
+                      <span className="text-xs text-zinc-400">
+                        Lift Volume:{' '}
+                        <strong className="text-zinc-200">
+                          {entry.liftVolumeKg.toLocaleString()} kg
+                        </strong>
+                      </span>
+                      {entry.volumeDelta !== null && (
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                            entry.volumeDelta >= 0
+                              ? 'bg-emerald-500/10 text-emerald-400'
+                              : 'bg-red-500/10 text-red-400'
+                          }`}
+                        >
+                          {entry.volumeDelta >= 0
+                            ? `+${entry.volumeDelta.toFixed(1)} kg vol`
+                            : `${entry.volumeDelta.toFixed(1)} kg vol`}
+                        </span>
+                      )}
+                      {entry.weightDelta !== null && entry.weightDelta !== 0 && (
+                        <span
+                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                            entry.weightDelta > 0
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {entry.weightDelta > 0
+                            ? `+${entry.weightDelta} kg top load`
+                            : `${entry.weightDelta} kg top load`}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {entry.sets.map((s) => (
+                        <span
+                          key={s.id}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                        >
+                          S{s.setNumber}: <strong>{s.weightKg}kg × {s.reps}</strong>
+                          {s.isDropSet && (
+                            <span className="ml-1 text-[10px] text-amber-400 font-semibold">
+                              DROP
+                            </span>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Workout History, Filters & Volume Comparison */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
