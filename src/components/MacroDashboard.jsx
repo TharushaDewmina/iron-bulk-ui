@@ -1,5 +1,16 @@
-import { useState, useEffect } from 'react';
-import { Flame, Beef, Calendar, PlusCircle, Trash2, Zap, BookmarkPlus, X } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import {
+  Flame,
+  Beef,
+  Calendar,
+  PlusCircle,
+  Trash2,
+  Zap,
+  BookmarkPlus,
+  X,
+  TrendingUp,
+  Scale,
+} from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
 
@@ -12,21 +23,39 @@ const DEFAULT_PRESETS = [
   { id: 'crackers', foodName: 'Cream Crackers + Butter', grams: 60, calories: 295, proteinG: 4.5, carbsG: 36, fatsG: 14.5 },
 ];
 
+const formatLocalDate = (dateObj) => {
+  const offset = dateObj.getTimezoneOffset() * 60000;
+  return new Date(dateObj - offset).toISOString().split('T')[0];
+};
+
+const buildDateRangeEndingAt = (endDateStr, daysCount) => {
+  const [y, m, d] = endDateStr.split('-').map(Number);
+  const anchor = new Date(y, (m || 1) - 1, d || 1);
+  const dates = [];
+  for (let i = daysCount - 1; i >= 0; i -= 1) {
+    const dt = new Date(anchor);
+    dt.setDate(anchor.getDate() - i);
+    dates.push(formatLocalDate(dt));
+  }
+  return dates;
+};
+
 export default function MacroDashboard() {
   const { user } = useAuth();
 
   // Default to today's local date in YYYY-MM-DD format
-  const [selectedDate, setSelectedDate] = useState(() => {
-    const now = new Date();
-    const offset = now.getTimezoneOffset() * 60000;
-    return new Date(now - offset).toISOString().split('T')[0];
-  });
+  const [selectedDate, setSelectedDate] = useState(() => formatLocalDate(new Date()));
 
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [presetNotice, setPresetNotice] = useState('');
+
+  // Weekly / 14-day trend window state
+  const [trendDays, setTrendDays] = useState(7);
+  const [trendRows, setTrendRows] = useState([]);
+  const [trendLoading, setTrendLoading] = useState(false);
 
   // Custom user-saved presets persisted in localStorage
   const [customPresets, setCustomPresets] = useState(() => {
@@ -64,9 +93,61 @@ export default function MacroDashboard() {
     }
   };
 
+  const fetchTrendOverview = async (endDate, windowSize) => {
+    setTrendLoading(true);
+    try {
+      const dates = buildDateRangeEndingAt(endDate, windowSize);
+      const [mealResponses, weightsResponse] = await Promise.all([
+        Promise.all(
+          dates.map((d) =>
+            axiosClient
+              .get(`/meals?date=${d}`)
+              .then((res) => ({ date: d, data: res.data }))
+              .catch(() => ({ date: d, data: null }))
+          )
+        ),
+        axiosClient.get('/weights').catch(() => ({ data: [] })),
+      ]);
+
+      const weightByDate = new Map();
+      (weightsResponse.data || []).forEach((w) => {
+        if (w?.logDate != null && w?.weightKg != null) {
+          weightByDate.set(w.logDate, Number(w.weightKg));
+        }
+      });
+
+      const merged = mealResponses.map(({ date, data }) => {
+        const calories = Number(data?.totalCalories || 0);
+        const proteinG = Number(data?.totalProteinG ?? data?.totalProtein ?? 0);
+        const carbsG = Number(data?.totalCarbsG ?? data?.totalCarbs ?? 0);
+        const fatsG = Number(data?.totalFatsG ?? data?.totalFats ?? 0);
+        const mealsCount = data?.meals?.length || 0;
+        const weightKg = weightByDate.has(date) ? weightByDate.get(date) : null;
+
+        return {
+          date,
+          calories,
+          proteinG,
+          carbsG,
+          fatsG,
+          mealsCount,
+          weightKg,
+        };
+      });
+
+      setTrendRows(merged);
+    } finally {
+      setTrendLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchDailyMeals(selectedDate);
   }, [selectedDate]);
+
+  useEffect(() => {
+    fetchTrendOverview(selectedDate, trendDays);
+  }, [selectedDate, trendDays]);
 
   const roundOne = (val) => Math.round(val * 10) / 10;
 
@@ -163,7 +244,7 @@ export default function MacroDashboard() {
         fatsG: Number(mealForm.fatsG || 0),
       });
 
-      // Reset form and refresh daily totals
+      // Reset form and refresh daily totals + trend overview
       setActivePresetBase(null);
       setMealForm({
         foodName: '',
@@ -173,7 +254,10 @@ export default function MacroDashboard() {
         carbsG: '',
         fatsG: '',
       });
-      await fetchDailyMeals(selectedDate);
+      await Promise.all([
+        fetchDailyMeals(selectedDate),
+        fetchTrendOverview(selectedDate, trendDays),
+      ]);
     } catch (err) {
       const apiError = err.response?.data;
       if (apiError?.validationErrors) {
@@ -190,7 +274,10 @@ export default function MacroDashboard() {
   const handleDeleteMeal = async (mealId) => {
     try {
       await axiosClient.delete(`/meals/${mealId}`);
-      await fetchDailyMeals(selectedDate);
+      await Promise.all([
+        fetchDailyMeals(selectedDate),
+        fetchTrendOverview(selectedDate, trendDays),
+      ]);
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to delete meal');
     }
@@ -205,6 +292,47 @@ export default function MacroDashboard() {
 
   const caloriePercent = Math.min(100, Math.round((consumedCalories / calorieGoal) * 100));
   const proteinPercent = Math.min(100, Math.round((consumedProtein / proteinGoal) * 100));
+
+  const trendMetrics = useMemo(() => {
+    if (trendRows.length === 0) {
+      return {
+        avgCalories: 0,
+        avgProtein: 0,
+        goalHitDays: 0,
+        loggedDays: 0,
+        weightDelta: null,
+        latestWeight: null,
+      };
+    }
+
+    const loggedRows = trendRows.filter((r) => r.mealsCount > 0 || r.calories > 0);
+    const totalCal = trendRows.reduce((sum, r) => sum + r.calories, 0);
+    const totalPro = trendRows.reduce((sum, r) => sum + r.proteinG, 0);
+    const goalHitDays = trendRows.filter(
+      (r) => r.calories >= calorieGoal && r.proteinG >= proteinGoal
+    ).length;
+
+    const weightsInWindow = trendRows.filter((r) => r.weightKg !== null);
+    const firstWeight =
+      weightsInWindow.length > 0 ? weightsInWindow[0].weightKg : null;
+    const latestWeight =
+      weightsInWindow.length > 0
+        ? weightsInWindow[weightsInWindow.length - 1].weightKg
+        : null;
+    const weightDelta =
+      firstWeight !== null && latestWeight !== null && weightsInWindow.length > 1
+        ? roundOne(latestWeight - firstWeight)
+        : null;
+
+    return {
+      avgCalories: Math.round(totalCal / trendRows.length),
+      avgProtein: roundOne(totalPro / trendRows.length),
+      goalHitDays,
+      loggedDays: loggedRows.length,
+      weightDelta,
+      latestWeight,
+    };
+  }, [trendRows, calorieGoal, proteinGoal]);
 
   const allPresets = [...DEFAULT_PRESETS, ...customPresets];
 
@@ -474,6 +602,141 @@ export default function MacroDashboard() {
                 </button>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* Weekly / Multi-Day Macro & Body Weight Trend Overview */}
+      <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-amber-500" />
+              {trendDays}-Day Macro &amp; Body Weight Trend
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Rolling intake consistency and scale weight shift ending {selectedDate}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {[7, 14].map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => setTrendDays(days)}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  trendDays === days
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                }`}
+              >
+                {days} Days
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Trend Summary Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Avg Daily Calories</p>
+            <p className="text-base font-bold text-amber-400 mt-0.5">
+              {trendMetrics.avgCalories.toLocaleString()} kcal
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Target: {calorieGoal} kcal</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Avg Daily Protein</p>
+            <p className="text-base font-bold text-emerald-400 mt-0.5">
+              {trendMetrics.avgProtein}g
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Target: {proteinGoal}g</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Full Target Days</p>
+            <p className="text-base font-bold text-white mt-0.5">
+              {trendMetrics.goalHitDays} / {trendDays}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {trendMetrics.loggedDays} {trendMetrics.loggedDays === 1 ? 'day' : 'days'} with meals
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] uppercase text-zinc-500">Window Weight Delta</p>
+              <Scale className="w-3.5 h-3.5 text-amber-500" />
+            </div>
+            <p
+              className={`text-base font-bold mt-0.5 ${
+                trendMetrics.weightDelta === null
+                  ? 'text-white'
+                  : trendMetrics.weightDelta >= 0
+                  ? 'text-emerald-400'
+                  : 'text-amber-400'
+              }`}
+            >
+              {trendMetrics.weightDelta === null
+                ? trendMetrics.latestWeight !== null
+                  ? `${trendMetrics.latestWeight} kg`
+                  : '--'
+                : `${trendMetrics.weightDelta >= 0 ? '+' : ''}${trendMetrics.weightDelta.toFixed(1)} kg`}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {trendMetrics.latestWeight !== null
+                ? `Latest: ${trendMetrics.latestWeight} kg`
+                : 'No weights in window'}
+            </p>
+          </div>
+        </div>
+
+        {/* Day-by-Day Rows */}
+        {trendLoading ? (
+          <p className="text-sm text-zinc-400">Aggregating {trendDays}-day macro &amp; weight trend...</p>
+        ) : (
+          <div className="divide-y divide-zinc-800/80 rounded-xl bg-zinc-950 border border-zinc-800/80 px-3.5">
+            {[...trendRows].reverse().map((row) => {
+              const hitTargets = row.calories >= calorieGoal && row.proteinG >= proteinGoal;
+              return (
+                <div
+                  key={row.date}
+                  className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-semibold text-white">{row.date}</span>
+                    {row.calories > 0 && (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                          hitTargets
+                            ? 'bg-emerald-500/10 text-emerald-400'
+                            : 'bg-zinc-900 text-zinc-400 border border-zinc-800'
+                        }`}
+                      >
+                        {hitTargets ? 'Target Met' : `${Math.round((row.calories / calorieGoal) * 100)}% kcal`}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3 text-zinc-300">
+                    <span>
+                      <strong className="text-amber-400">{row.calories.toLocaleString()}</strong> kcal
+                    </span>
+                    <span>
+                      <strong className="text-emerald-400">{row.proteinG}g</strong> P
+                    </span>
+                    <span className="text-zinc-500">
+                      {row.carbsG}g C • {row.fatsG}g F
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-white font-medium">
+                      {row.weightKg !== null ? `${row.weightKg} kg` : '— kg'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
