@@ -11,6 +11,9 @@ import {
   Filter,
   RotateCcw,
   Activity,
+  BookmarkPlus,
+  Zap,
+  X,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -21,6 +24,57 @@ const SPLIT_OPTIONS = [
   { value: 'PULL', label: 'Pull' },
   { value: 'LEGS', label: 'Legs' },
   { value: 'FULL_BODY', label: 'Full Body' },
+];
+
+const DEFAULT_ROUTINE_PRESETS = [
+  {
+    id: 'preset-upper',
+    name: 'Upper Power / Hypertrophy',
+    splitType: 'UPPER',
+    sets: [
+      { exerciseName: 'Incline Press', weightKg: '', reps: '8', isDropSet: false },
+      { exerciseName: 'Chest-Supported T-Bar Row', weightKg: '', reps: '10', isDropSet: false },
+      { exerciseName: 'Barbell Overhead Press', weightKg: '', reps: '8', isDropSet: false },
+      { exerciseName: 'Dumbbell Lateral Raise', weightKg: '', reps: '14', isDropSet: false },
+      { exerciseName: 'EZ Bar Curl', weightKg: '', reps: '10', isDropSet: false },
+      { exerciseName: 'EZ Bar Skull Crusher', weightKg: '', reps: '10', isDropSet: false },
+    ],
+  },
+  {
+    id: 'preset-push',
+    name: 'Push Focus',
+    splitType: 'PUSH',
+    sets: [
+      { exerciseName: 'Incline Press', weightKg: '', reps: '8', isDropSet: false },
+      { exerciseName: 'Dumbbell Fly', weightKg: '', reps: '12', isDropSet: false },
+      { exerciseName: 'Barbell Overhead Press', weightKg: '', reps: '8', isDropSet: false },
+      { exerciseName: 'Dumbbell Lateral Raise', weightKg: '', reps: '15', isDropSet: false },
+      { exerciseName: 'Pole Tricep Pushdown', weightKg: '', reps: '12', isDropSet: false },
+    ],
+  },
+  {
+    id: 'preset-pull',
+    name: 'Pull & Rear Delts',
+    splitType: 'PULL',
+    sets: [
+      { exerciseName: 'Chest-Supported T-Bar Row', weightKg: '', reps: '10', isDropSet: false },
+      { exerciseName: 'Cable Face Pull', weightKg: '', reps: '15', isDropSet: false },
+      { exerciseName: 'EZ Bar Curl', weightKg: '', reps: '10', isDropSet: false },
+      { exerciseName: 'Incline Dumbbell Curl', weightKg: '', reps: '12', isDropSet: false },
+      { exerciseName: 'Forearm Wrist Curls', weightKg: '', reps: '15', isDropSet: false },
+    ],
+  },
+  {
+    id: 'preset-lower',
+    name: 'Lower & Core',
+    splitType: 'LOWER',
+    sets: [
+      { exerciseName: 'Barbell Squat', weightKg: '', reps: '8', isDropSet: false },
+      { exerciseName: 'Romanian Deadlift', weightKg: '', reps: '10', isDropSet: false },
+      { exerciseName: 'Leg Extension', weightKg: '', reps: '12', isDropSet: false },
+      { exerciseName: 'Lying Leg Raises', weightKg: '', reps: '15', isDropSet: false },
+    ],
+  },
 ];
 
 const normalizeExerciseKey = (name) => (name || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -46,6 +100,17 @@ export default function WorkoutTracker() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [presetNotice, setPresetNotice] = useState('');
+
+  // Custom workout presets persisted in localStorage
+  const [customPresets, setCustomPresets] = useState(() => {
+    try {
+      const saved = localStorage.getItem('ironbulk_workout_presets');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
+  });
 
   // History filter state
   const [splitFilter, setSplitFilter] = useState('ALL');
@@ -72,6 +137,88 @@ export default function WorkoutTracker() {
     fetchWorkouts();
   }, []);
 
+  // Map normalized exercise name -> most recently logged weightKg from history
+  const latestWeightByExercise = useMemo(() => {
+    const map = new Map();
+    workouts.forEach((workout) => {
+      workout.sets?.forEach((s) => {
+        const key = normalizeExerciseKey(s.exerciseName);
+        if (!key || map.has(key)) return;
+        const w = Number(s.weightKg);
+        if (!Number.isNaN(w) && w > 0) {
+          map.set(key, String(s.weightKg));
+        }
+      });
+    });
+    return map;
+  }, [workouts]);
+
+  const allPresets = [...DEFAULT_ROUTINE_PRESETS, ...customPresets];
+
+  const handleLoadPreset = (preset) => {
+    setError('');
+    setSplitType(preset.splitType);
+
+    const hydratedSets = (preset.sets || []).map((s, idx) => {
+      const key = normalizeExerciseKey(s.exerciseName);
+      const historicalWeight = latestWeightByExercise.get(key);
+      return {
+        exerciseName: s.exerciseName,
+        setNumber: idx + 1,
+        weightKg: historicalWeight ?? (s.weightKg !== '' ? String(s.weightKg) : ''),
+        reps: s.reps !== '' ? String(s.reps) : '',
+        isDropSet: Boolean(s.isDropSet),
+      };
+    });
+
+    setSets(
+      hydratedSets.length > 0
+        ? hydratedSets
+        : [{ exerciseName: '', setNumber: 1, weightKg: '', reps: '', isDropSet: false }]
+    );
+    setPresetNotice(
+      `Loaded "${preset.name}" (${hydratedSets.length} sets) with last-used weights where available.`
+    );
+  };
+
+  const handleSaveCustomPreset = () => {
+    const validSets = sets
+      .filter((s) => s.exerciseName.trim() !== '')
+      .map((s) => ({
+        exerciseName: s.exerciseName.trim(),
+        weightKg: s.weightKg !== '' ? String(s.weightKg) : '',
+        reps: s.reps !== '' ? String(s.reps) : '',
+        isDropSet: Boolean(s.isDropSet),
+      }));
+
+    if (validSets.length === 0) {
+      setError('Add at least one named exercise set before saving a custom routine preset.');
+      return;
+    }
+
+    setError('');
+    const splitLabel = SPLIT_OPTIONS.find((opt) => opt.value === splitType)?.label || splitType;
+    const newPreset = {
+      id: `custom-routine-${Date.now()}`,
+      name: `${splitLabel} Custom (${validSets.length} sets)`,
+      splitType,
+      sets: validSets,
+      isCustom: true,
+    };
+
+    const updated = [...customPresets, newPreset];
+    setCustomPresets(updated);
+    localStorage.setItem('ironbulk_workout_presets', JSON.stringify(updated));
+    setPresetNotice(`Saved "${newPreset.name}" to routine presets.`);
+  };
+
+  const handleDeleteCustomPreset = (e, presetId) => {
+    e.stopPropagation();
+    const updated = customPresets.filter((p) => p.id !== presetId);
+    setCustomPresets(updated);
+    localStorage.setItem('ironbulk_workout_presets', JSON.stringify(updated));
+  };
+
   // Build unique exercise options from logged workouts
   const availableExercises = useMemo(() => {
     const map = new Map();
@@ -88,7 +235,6 @@ export default function WorkoutTracker() {
       });
     });
 
-    // Count distinct sessions per normalized exercise
     map.forEach((entry, key) => {
       const count = workouts.filter((w) =>
         w.sets?.some((s) => normalizeExerciseKey(s.exerciseName) === key)
@@ -99,7 +245,6 @@ export default function WorkoutTracker() {
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
   }, [workouts]);
 
-  // Keep selectedExerciseKey valid whenever availableExercises updates
   useEffect(() => {
     if (availableExercises.length === 0) {
       setSelectedExerciseKey('');
@@ -111,7 +256,6 @@ export default function WorkoutTracker() {
     }
   }, [availableExercises, selectedExerciseKey]);
 
-  // Compute progression entries and peak metrics for the selected exercise
   const exerciseProgression = useMemo(() => {
     if (!selectedExerciseKey) {
       return {
@@ -126,7 +270,6 @@ export default function WorkoutTracker() {
     const matchedExercise = availableExercises.find((ex) => ex.key === selectedExerciseKey);
     const label = matchedExercise?.label || selectedExerciseKey;
 
-    // Filter sessions that include this exercise (assumes workouts are newest-first or chronological)
     const sessionsWithLift = workouts
       .map((workout) => {
         const matchingSets = (workout.sets || []).filter(
@@ -177,7 +320,6 @@ export default function WorkoutTracker() {
       }
     });
 
-    // Attach delta vs previous appearance of this exercise (in full history order)
     const entries = sessionsWithLift.map((item, idx) => {
       const olderEntry = sessionsWithLift[idx + 1];
       const volumeDelta = olderEntry ? item.liftVolumeKg - olderEntry.liftVolumeKg : null;
@@ -198,8 +340,8 @@ export default function WorkoutTracker() {
     };
   }, [workouts, availableExercises, selectedExerciseKey]);
 
-  // Add another set row (copies previous exercise name & increments setNumber automatically)
   const handleAddSetRow = () => {
+    setPresetNotice('');
     const lastSet = sets[sets.length - 1];
     setSets([
       ...sets,
@@ -219,26 +361,24 @@ export default function WorkoutTracker() {
   };
 
   const handleSetChange = (index, field, value) => {
+    setPresetNotice('');
     const updated = sets.map((set, idx) =>
       idx === index ? { ...set, [field]: value } : set
     );
     setSets(updated);
   };
 
-  // Live preview of session volume (weightKg * reps)
   const liveSessionVolume = sets.reduce((sum, s) => {
     const w = Number(s.weightKg) || 0;
     const r = Number(s.reps) || 0;
     return sum + w * r;
   }, 0);
 
-  // Find most recent previous session of the same splitType for progressive overload comparison
   const previousSameSplit = workouts.find((w) => w.splitType === splitType);
   const volumeDiff = previousSameSplit
     ? liveSessionVolume - (previousSameSplit.totalVolumeKg || 0)
     : null;
 
-  // Filter workout sessions by splitType and exerciseName
   const filteredWorkouts = useMemo(() => {
     const query = exerciseQuery.trim().toLowerCase();
 
@@ -257,7 +397,6 @@ export default function WorkoutTracker() {
     });
   }, [workouts, splitFilter, exerciseQuery]);
 
-  // Aggregate metrics across currently visible/filtered workouts
   const filteredMetrics = useMemo(() => {
     const totalVolume = filteredWorkouts.reduce(
       (sum, w) => sum + (Number(w.totalVolumeKg) || 0),
@@ -285,6 +424,7 @@ export default function WorkoutTracker() {
     e.preventDefault();
     setSubmitting(true);
     setError('');
+    setPresetNotice('');
 
     try {
       await axiosClient.post('/workouts', {
@@ -300,7 +440,6 @@ export default function WorkoutTracker() {
         })),
       });
 
-      // Reset form & refresh history
       setNotes('');
       setSets([
         { exerciseName: '', setNumber: 1, weightKg: '', reps: '', isDropSet: false },
@@ -333,7 +472,7 @@ export default function WorkoutTracker() {
       {/* Header & Live Volume Telemetry */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-bold text-white">Workout & Progressive Overload</h2>
+          <h2 className="text-xl font-bold text-white">Workout &amp; Progressive Overload</h2>
           <p className="text-xs text-zinc-400">
             Log working sets, drop sets, and track total tonnage per split
           </p>
@@ -368,6 +507,13 @@ export default function WorkoutTracker() {
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400">
           {error}
+        </div>
+      )}
+
+      {/* Preset Notice Banner */}
+      {presetNotice && (
+        <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-sm text-emerald-400">
+          {presetNotice}
         </div>
       )}
 
@@ -428,6 +574,50 @@ export default function WorkoutTracker() {
               onChange={(e) => setNotes(e.target.value)}
               className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-white focus:outline-none focus:border-amber-500"
             />
+          </div>
+        </div>
+
+        {/* Quick-Load Routine Presets */}
+        <div className="space-y-2 p-3 rounded-xl bg-zinc-950/80 border border-zinc-800/80">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-400">
+              <Zap className="w-3.5 h-3.5 text-amber-500" />
+              <span>Quick-Load Routine Presets (Auto-Fills Last Logged Weights)</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleSaveCustomPreset}
+              className="flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 transition cursor-pointer"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-amber-500" />
+              <span>Save Draft as Preset</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {allPresets.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => handleLoadPreset(preset)}
+                className="group flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 hover:border-amber-500/50 text-xs text-zinc-200 transition cursor-pointer"
+              >
+                <span className="font-medium">{preset.name}</span>
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-950 text-amber-400 font-semibold">
+                  {preset.splitType}
+                </span>
+                <span className="text-zinc-500">({preset.sets?.length || 0} sets)</span>
+                {preset.isCustom && (
+                  <span
+                    onClick={(e) => handleDeleteCustomPreset(e, preset.id)}
+                    title="Remove custom preset"
+                    className="ml-0.5 p-0.5 rounded hover:bg-red-500/20 text-zinc-500 hover:text-red-400"
+                  >
+                    <X className="w-3 h-3" />
+                  </span>
+                )}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -575,7 +765,6 @@ export default function WorkoutTracker() {
           </p>
         ) : (
           <div className="space-y-4">
-            {/* Lift Peak & Cumulative Telemetry */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
                 <p className="text-[10px] uppercase text-zinc-500">All-Time Top Weight</p>
@@ -599,7 +788,6 @@ export default function WorkoutTracker() {
               </div>
             </div>
 
-            {/* Session-by-Session Progression Rows */}
             <div className="space-y-2.5">
               {exerciseProgression.entries.map((entry) => (
                 <div
@@ -680,7 +868,6 @@ export default function WorkoutTracker() {
             {hasActiveFilters ? ` of ${workouts.length}` : ''})
           </h3>
 
-          {/* Exercise / Notes Search */}
           <div className="flex items-center gap-2">
             <div className="relative flex-1 sm:w-64">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -707,7 +894,6 @@ export default function WorkoutTracker() {
           </div>
         </div>
 
-        {/* Split Filter Pills */}
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="flex items-center gap-1 text-[11px] uppercase text-zinc-500 mr-1">
             <Filter className="w-3 h-3 text-amber-500" />
@@ -740,7 +926,6 @@ export default function WorkoutTracker() {
           ))}
         </div>
 
-        {/* Filtered Volume Summary Strip */}
         {!loading && workouts.length > 0 && (
           <div className="grid grid-cols-3 gap-3 p-3 rounded-xl bg-zinc-950 border border-zinc-800/80">
             <div>
@@ -771,7 +956,6 @@ export default function WorkoutTracker() {
         ) : (
           <div className="space-y-3">
             {filteredWorkouts.map((workout) => {
-              // Compare against the next older session of the same splitType in full history
               const fullIdx = workouts.findIndex((w) => w.id === workout.id);
               const olderSameSplit = workouts
                 .slice(fullIdx + 1)
@@ -813,8 +997,9 @@ export default function WorkoutTracker() {
                     </div>
 
                     <button
+                      type="button"
                       onClick={() => handleDeleteWorkout(workout.id)}
-                      title="Delete session"
+                      title="Delete workout session"
                       className="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -822,31 +1007,26 @@ export default function WorkoutTracker() {
                   </div>
 
                   {workout.notes && (
-                    <p className="text-xs text-zinc-400 italic">"{workout.notes}"</p>
+                    <p className="text-xs text-zinc-400 italic">{workout.notes}</p>
                   )}
 
-                  {/* Sets Breakdown */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 pt-1">
-                    {workout.sets?.map((s) => (
-                      <div
-                        key={s.id}
-                        className="px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-800/80 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <span className="font-medium text-zinc-200">{s.exerciseName}</span>
-                          <span className="text-zinc-500 ml-1.5">Set {s.setNumber}</span>
+                  {workout.sets && workout.sets.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {workout.sets.map((s) => (
+                        <span
+                          key={s.id}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                        >
+                          <strong>{s.exerciseName}</strong> · S{s.setNumber}: {s.weightKg}kg × {s.reps}
                           {s.isDropSet && (
-                            <span className="ml-1.5 px-1.5 py-0.2 bg-amber-500/20 text-amber-400 rounded text-[10px]">
+                            <span className="ml-1 text-[10px] text-amber-400 font-semibold">
                               DROP
                             </span>
                           )}
-                        </div>
-                        <span className="font-semibold text-white">
-                          {s.weightKg}kg × {s.reps}
                         </span>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}
