@@ -14,6 +14,7 @@ import {
   BookmarkPlus,
   Zap,
   X,
+  Trophy,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -79,6 +80,15 @@ const DEFAULT_ROUTINE_PRESETS = [
 
 const normalizeExerciseKey = (name) => (name || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
+// Epley formula: weight * (1 + reps / 30), rounded to 1 decimal place
+const calcEstimated1RM = (weightKg, reps) => {
+  const w = Number(weightKg) || 0;
+  const r = Number(reps) || 0;
+  if (w <= 0 || r <= 0) return 0;
+  if (r === 1) return Math.round(w * 10) / 10;
+  return Math.round(w * (1 + r / 30) * 10) / 10;
+};
+
 export default function WorkoutTracker() {
   const getTodayLocal = () => {
     const now = new Date();
@@ -123,7 +133,6 @@ export default function WorkoutTracker() {
     setLoading(true);
     setError('');
     try {
-      // Fetch all user workouts so we can compare progressive overload across sessions
       const { data } = await axiosClient.get('/workouts');
       setWorkouts(data);
     } catch (err) {
@@ -137,19 +146,36 @@ export default function WorkoutTracker() {
     fetchWorkouts();
   }, []);
 
-  // Map normalized exercise name -> most recently logged weightKg from history
-  const latestWeightByExercise = useMemo(() => {
+  // Historical baseline map per exercise: latest weight, peak weight, peak estimated 1RM
+  const exerciseBaselines = useMemo(() => {
     const map = new Map();
+
     workouts.forEach((workout) => {
       workout.sets?.forEach((s) => {
         const key = normalizeExerciseKey(s.exerciseName);
-        if (!key || map.has(key)) return;
-        const w = Number(s.weightKg);
-        if (!Number.isNaN(w) && w > 0) {
-          map.set(key, String(s.weightKg));
+        if (!key) return;
+
+        const w = Number(s.weightKg) || 0;
+        const r = Number(s.reps) || 0;
+        const e1rm = calcEstimated1RM(w, r);
+
+        if (!map.has(key)) {
+          map.set(key, {
+            latestWeight: w > 0 ? String(s.weightKg) : null,
+            peakWeight: w,
+            peak1RM: e1rm,
+          });
+        } else {
+          const current = map.get(key);
+          if (!current.latestWeight && w > 0) {
+            current.latestWeight = String(s.weightKg);
+          }
+          if (w > current.peakWeight) current.peakWeight = w;
+          if (e1rm > current.peak1RM) current.peak1RM = e1rm;
         }
       });
     });
+
     return map;
   }, [workouts]);
 
@@ -161,7 +187,7 @@ export default function WorkoutTracker() {
 
     const hydratedSets = (preset.sets || []).map((s, idx) => {
       const key = normalizeExerciseKey(s.exerciseName);
-      const historicalWeight = latestWeightByExercise.get(key);
+      const historicalWeight = exerciseBaselines.get(key)?.latestWeight;
       return {
         exerciseName: s.exerciseName,
         setNumber: idx + 1,
@@ -261,6 +287,7 @@ export default function WorkoutTracker() {
       return {
         label: '',
         topWeightKg: 0,
+        best1RMKg: 0,
         bestSetVolumeKg: 0,
         totalLiftVolumeKg: 0,
         entries: [],
@@ -285,6 +312,10 @@ export default function WorkoutTracker() {
           (max, s) => Math.max(max, Number(s.weightKg) || 0),
           0
         );
+        const sessionBest1RM = matchingSets.reduce(
+          (max, s) => Math.max(max, calcEstimated1RM(s.weightKg, s.reps)),
+          0
+        );
         const bestSet = matchingSets.reduce((best, s) => {
           const vol = (Number(s.weightKg) || 0) * (Number(s.reps) || 0);
           const bestVol = best ? (Number(best.weightKg) || 0) * (Number(best.reps) || 0) : -1;
@@ -298,42 +329,69 @@ export default function WorkoutTracker() {
           sets: matchingSets,
           liftVolumeKg,
           topWeightKg,
+          sessionBest1RM,
           bestSet,
         };
       })
       .filter(Boolean);
 
     let topWeightKg = 0;
+    let best1RMKg = 0;
     let bestSetVolumeKg = 0;
     let totalLiftVolumeKg = 0;
 
     sessionsWithLift.forEach((item) => {
       totalLiftVolumeKg += item.liftVolumeKg;
-      if (item.topWeightKg > topWeightKg) {
-        topWeightKg = item.topWeightKg;
-      }
+      if (item.topWeightKg > topWeightKg) topWeightKg = item.topWeightKg;
+      if (item.sessionBest1RM > best1RMKg) best1RMKg = item.sessionBest1RM;
       const itemBestVol = item.bestSet
         ? (Number(item.bestSet.weightKg) || 0) * (Number(item.bestSet.reps) || 0)
         : 0;
-      if (itemBestVol > bestSetVolumeKg) {
-        bestSetVolumeKg = itemBestVol;
-      }
+      if (itemBestVol > bestSetVolumeKg) bestSetVolumeKg = itemBestVol;
     });
 
+    // Flag sets that beat the prior chronological top weight or prior peak e1RM
     const entries = sessionsWithLift.map((item, idx) => {
       const olderEntry = sessionsWithLift[idx + 1];
       const volumeDelta = olderEntry ? item.liftVolumeKg - olderEntry.liftVolumeKg : null;
       const weightDelta = olderEntry ? item.topWeightKg - olderEntry.topWeightKg : null;
+
+      // Prior maxes across all older sessions
+      const olderSessions = sessionsWithLift.slice(idx + 1);
+      const priorMaxWeight = olderSessions.reduce(
+        (max, s) => Math.max(max, s.topWeightKg),
+        0
+      );
+      const priorMax1RM = olderSessions.reduce(
+        (max, s) => Math.max(max, s.sessionBest1RM),
+        0
+      );
+
+      const enrichedSets = item.sets.map((s) => {
+        const w = Number(s.weightKg) || 0;
+        const e1rm = calcEstimated1RM(w, s.reps);
+        const isWeightPR = olderSessions.length > 0 && w > priorMaxWeight && w > 0;
+        const is1RMPR = olderSessions.length > 0 && e1rm > priorMax1RM && e1rm > 0;
+        return {
+          ...s,
+          e1rm,
+          isPR: isWeightPR || is1RMPR,
+        };
+      });
+
       return {
         ...item,
+        sets: enrichedSets,
         volumeDelta,
         weightDelta,
+        hasSessionPR: enrichedSets.some((s) => s.isPR),
       };
     });
 
     return {
       label,
       topWeightKg,
+      best1RMKg,
       bestSetVolumeKg,
       totalLiftVolumeKg,
       entries,
@@ -474,7 +532,7 @@ export default function WorkoutTracker() {
         <div>
           <h2 className="text-xl font-bold text-white">Workout &amp; Progressive Overload</h2>
           <p className="text-xs text-zinc-400">
-            Log working sets, drop sets, and track total tonnage per split
+            Log working sets, drop sets, estimated 1RMs, and track total tonnage per split
           </p>
         </div>
 
@@ -638,84 +696,113 @@ export default function WorkoutTracker() {
           </div>
 
           <div className="space-y-2.5">
-            {sets.map((set, index) => (
-              <div
-                key={index}
-                className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-zinc-950 border border-zinc-800/80"
-              >
-                <div className="col-span-12 sm:col-span-4">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Exercise (e.g. Incline Press)"
-                    value={set.exerciseName}
-                    onChange={(e) => handleSetChange(index, 'exerciseName', e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
-                  />
-                </div>
+            {sets.map((set, index) => {
+              const w = Number(set.weightKg) || 0;
+              const r = Number(set.reps) || 0;
+              const e1rm = calcEstimated1RM(w, r);
+              const baseline = exerciseBaselines.get(normalizeExerciseKey(set.exerciseName));
+              const isNewPR =
+                w > 0 &&
+                r > 0 &&
+                baseline &&
+                (w > baseline.peakWeight || e1rm > baseline.peak1RM);
 
-                <div className="col-span-3 sm:col-span-2">
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    title="Set Number"
-                    placeholder="Set #"
-                    value={set.setNumber}
-                    onChange={(e) => handleSetChange(index, 'setNumber', e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="col-span-3 sm:col-span-2">
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    required
-                    placeholder="Kg"
-                    value={set.weightKg}
-                    onChange={(e) => handleSetChange(index, 'weightKg', e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="col-span-3 sm:col-span-2">
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    placeholder="Reps"
-                    value={set.reps}
-                    onChange={(e) => handleSetChange(index, 'reps', e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="col-span-3 sm:col-span-2 flex items-center justify-end gap-2">
-                  <label className="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer select-none">
+              return (
+                <div
+                  key={index}
+                  className="grid grid-cols-12 gap-2 items-center p-2.5 rounded-xl bg-zinc-950 border border-zinc-800/80"
+                >
+                  <div className="col-span-12 sm:col-span-3">
                     <input
-                      type="checkbox"
-                      checked={set.isDropSet}
-                      onChange={(e) => handleSetChange(index, 'isDropSet', e.target.checked)}
-                      className="accent-amber-500 rounded"
+                      type="text"
+                      required
+                      placeholder="Exercise (e.g. Incline Press)"
+                      value={set.exerciseName}
+                      onChange={(e) => handleSetChange(index, 'exerciseName', e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
                     />
-                    Drop
-                  </label>
+                  </div>
 
-                  {sets.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveSetRow(index)}
-                      title="Remove set"
-                      className="p-1 text-zinc-500 hover:text-red-400 transition cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  <div className="col-span-3 sm:col-span-1">
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      title="Set Number"
+                      placeholder="Set #"
+                      value={set.setNumber}
+                      onChange={(e) => handleSetChange(index, 'setNumber', e.target.value)}
+                      className="w-full px-2 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="col-span-3 sm:col-span-2">
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      required
+                      placeholder="Kg"
+                      value={set.weightKg}
+                      onChange={(e) => handleSetChange(index, 'weightKg', e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="col-span-3 sm:col-span-2">
+                    <input
+                      type="number"
+                      min="1"
+                      required
+                      placeholder="Reps"
+                      value={set.reps}
+                      onChange={(e) => handleSetChange(index, 'reps', e.target.value)}
+                      className="w-full px-2.5 py-1.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div className="col-span-3 sm:col-span-2 text-xs text-zinc-400">
+                    {e1rm > 0 ? (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span>
+                          1RM: <strong className="text-zinc-200">{e1rm}kg</strong>
+                        </span>
+                        {isNewPR && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                            PR
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] text-zinc-600">— 1RM</span>
+                    )}
+                  </div>
+
+                  <div className="col-span-12 sm:col-span-2 flex items-center justify-end gap-2">
+                    <label className="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={set.isDropSet}
+                        onChange={(e) => handleSetChange(index, 'isDropSet', e.target.checked)}
+                        className="accent-amber-500 rounded"
+                      />
+                      Drop
+                    </label>
+
+                    {sets.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveSetRow(index)}
+                        title="Remove set"
+                        className="p-1 text-zinc-500 hover:text-red-400 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -738,7 +825,7 @@ export default function WorkoutTracker() {
               Exercise Progression Tracker
             </h3>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Track top load, best set volume, and session-by-session progression per lift
+              Track top load, estimated 1RM, best set volume, and session-by-session progression per lift
             </p>
           </div>
 
@@ -765,11 +852,17 @@ export default function WorkoutTracker() {
           </p>
         ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
                 <p className="text-[10px] uppercase text-zinc-500">All-Time Top Weight</p>
                 <p className="text-base font-bold text-white mt-0.5">
                   {exerciseProgression.topWeightKg} kg
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+                <p className="text-[10px] uppercase text-zinc-500">Best Est. 1RM</p>
+                <p className="text-base font-bold text-amber-300 mt-0.5">
+                  {exerciseProgression.best1RMKg} kg
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
@@ -802,6 +895,12 @@ export default function WorkoutTracker() {
                       <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-bold text-amber-400">
                         {entry.splitType}
                       </span>
+                      {entry.hasSessionPR && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                          <Trophy className="w-3 h-3" />
+                          PR SET
+                        </span>
+                      )}
                       <span className="text-xs text-zinc-400">
                         Lift Volume:{' '}
                         <strong className="text-zinc-200">
@@ -840,9 +939,19 @@ export default function WorkoutTracker() {
                       {entry.sets.map((s) => (
                         <span
                           key={s.id}
-                          className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                          className={`px-2.5 py-1 rounded-lg bg-zinc-900 border text-xs text-zinc-200 ${
+                            s.isPR ? 'border-amber-500/60' : 'border-zinc-800'
+                          }`}
                         >
                           S{s.setNumber}: <strong>{s.weightKg}kg × {s.reps}</strong>
+                          <span className="ml-1.5 text-[11px] text-zinc-400">
+                            (~{s.e1rm}kg 1RM)
+                          </span>
+                          {s.isPR && (
+                            <span className="ml-1.5 text-[10px] text-amber-300 font-bold">
+                              PR
+                            </span>
+                          )}
                           {s.isDropSet && (
                             <span className="ml-1 text-[10px] text-amber-400 font-semibold">
                               DROP
@@ -1012,19 +1121,27 @@ export default function WorkoutTracker() {
 
                   {workout.sets && workout.sets.length > 0 && (
                     <div className="flex flex-wrap gap-2">
-                      {workout.sets.map((s) => (
-                        <span
-                          key={s.id}
-                          className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
-                        >
-                          <strong>{s.exerciseName}</strong> · S{s.setNumber}: {s.weightKg}kg × {s.reps}
-                          {s.isDropSet && (
-                            <span className="ml-1 text-[10px] text-amber-400 font-semibold">
-                              DROP
-                            </span>
-                          )}
-                        </span>
-                      ))}
+                      {workout.sets.map((s) => {
+                        const e1rm = calcEstimated1RM(s.weightKg, s.reps);
+                        return (
+                          <span
+                            key={s.id}
+                            className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200"
+                          >
+                            <strong>{s.exerciseName}</strong> · S{s.setNumber}: {s.weightKg}kg × {s.reps}
+                            {e1rm > 0 && (
+                              <span className="ml-1.5 text-[11px] text-zinc-400">
+                                (~{e1rm}kg 1RM)
+                              </span>
+                            )}
+                            {s.isDropSet && (
+                              <span className="ml-1 text-[10px] text-amber-400 font-semibold">
+                                DROP
+                              </span>
+                            )}
+                          </span>
+                        );
+                      })}
                     </div>
                   )}
                 </div>
