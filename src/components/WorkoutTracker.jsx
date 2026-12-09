@@ -15,6 +15,7 @@ import {
   Zap,
   X,
   Trophy,
+  Copy,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -89,13 +90,13 @@ const calcEstimated1RM = (weightKg, reps) => {
   return Math.round(w * (1 + r / 30) * 10) / 10;
 };
 
-export default function WorkoutTracker() {
-  const getTodayLocal = () => {
-    const now = new Date();
-    const offset = now.getTimezoneOffset() * 60000;
-    return new Date(now - offset).toISOString().split('T')[0];
-  };
+const getTodayLocal = () => {
+  const now = new Date();
+  const offset = now.getTimezoneOffset() * 60000;
+  return new Date(now - offset).toISOString().split('T')[0];
+};
 
+export default function WorkoutTracker() {
   const [workoutDate, setWorkoutDate] = useState(getTodayLocal);
   const [splitType, setSplitType] = useState('UPPER');
   const [notes, setNotes] = useState('');
@@ -205,6 +206,31 @@ export default function WorkoutTracker() {
     setPresetNotice(
       `Loaded "${preset.name}" (${hydratedSets.length} sets) with last-used weights where available.`
     );
+  };
+
+  const handleRepeatSession = (workout) => {
+    setError('');
+    setWorkoutDate(getTodayLocal());
+    setSplitType(workout.splitType || 'UPPER');
+    setNotes(workout.notes || '');
+
+    const duplicatedSets = (workout.sets || []).map((s, idx) => ({
+      exerciseName: s.exerciseName || '',
+      setNumber: s.setNumber != null ? Number(s.setNumber) : idx + 1,
+      weightKg: s.weightKg != null ? String(s.weightKg) : '',
+      reps: s.reps != null ? String(s.reps) : '',
+      isDropSet: Boolean(s.isDropSet),
+    }));
+
+    setSets(
+      duplicatedSets.length > 0
+        ? duplicatedSets
+        : [{ exerciseName: '', setNumber: 1, weightKg: '', reps: '', isDropSet: false }]
+    );
+    setPresetNotice(
+      `Repeated ${workout.splitType} session from ${workout.workoutDate} (${duplicatedSets.length} sets) into today's draft.`
+    );
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSaveCustomPreset = () => {
@@ -350,13 +376,11 @@ export default function WorkoutTracker() {
       if (itemBestVol > bestSetVolumeKg) bestSetVolumeKg = itemBestVol;
     });
 
-    // Flag sets that beat the prior chronological top weight or prior peak e1RM
     const entries = sessionsWithLift.map((item, idx) => {
       const olderEntry = sessionsWithLift[idx + 1];
       const volumeDelta = olderEntry ? item.liftVolumeKg - olderEntry.liftVolumeKg : null;
       const weightDelta = olderEntry ? item.topWeightKg - olderEntry.topWeightKg : null;
 
-      // Prior maxes across all older sessions
       const olderSessions = sessionsWithLift.slice(idx + 1);
       const priorMaxWeight = olderSessions.reduce(
         (max, s) => Math.max(max, s.topWeightKg),
@@ -568,7 +592,7 @@ export default function WorkoutTracker() {
         </div>
       )}
 
-      {/* Preset Notice Banner */}
+      {/* Preset / Repeat Notice Banner */}
       {presetNotice && (
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-sm text-emerald-400">
           {presetNotice}
@@ -1079,7 +1103,7 @@ export default function WorkoutTracker() {
                   className="p-4 rounded-xl bg-zinc-950 border border-zinc-800 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
                       <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-400 text-xs font-bold tracking-wide">
                         {workout.splitType}
                       </span>
@@ -1105,14 +1129,26 @@ export default function WorkoutTracker() {
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteWorkout(workout.id)}
-                      title="Delete workout session"
-                      className="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleRepeatSession(workout)}
+                        title="Repeat this session into today's draft"
+                        className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:text-amber-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-lg transition cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5 text-amber-500" />
+                        <span>Repeat</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteWorkout(workout.id)}
+                        title="Delete workout session"
+                        className="p-1.5 text-zinc-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
                   {workout.notes && (
