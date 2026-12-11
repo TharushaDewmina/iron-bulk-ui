@@ -10,6 +10,7 @@ import {
   X,
   TrendingUp,
   Scale,
+  Gauge,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
@@ -21,6 +22,12 @@ const DEFAULT_PRESETS = [
   { id: 'eggs', foodName: 'Fried Eggs (2 Large)', grams: 110, calories: 195, proteinG: 12.6, carbsG: 1, fatsG: 15 },
   { id: 'oats', foodName: 'Oats + Samaposha Bowl', grams: 100, calories: 385, proteinG: 14, carbsG: 63, fatsG: 8 },
   { id: 'crackers', foodName: 'Cream Crackers + Butter', grams: 60, calories: 295, proteinG: 4.5, carbsG: 36, fatsG: 14.5 },
+];
+
+const PACE_TARGETS = [
+  { kgPerWeek: 0.25, label: '+0.25 kg/wk (Lean)', impliedDailySurplus: 350 },
+  { kgPerWeek: 0.35, label: '+0.35 kg/wk (Steady)', impliedDailySurplus: 500 },
+  { kgPerWeek: 0.5, label: '+0.50 kg/wk (Fast)', impliedDailySurplus: 700 },
 ];
 
 const formatLocalDate = (dateObj) => {
@@ -52,8 +59,9 @@ export default function MacroDashboard() {
   const [error, setError] = useState('');
   const [presetNotice, setPresetNotice] = useState('');
 
-  // Weekly / 14-day trend window state
+  // Weekly / 14-day trend window & bulking pace goal state
   const [trendDays, setTrendDays] = useState(7);
+  const [targetWeeklyGainKg, setTargetWeeklyGainKg] = useState(0.35);
   const [trendRows, setTrendRows] = useState([]);
   const [trendLoading, setTrendLoading] = useState(false);
 
@@ -174,7 +182,6 @@ export default function MacroDashboard() {
     const { name, value } = e.target;
     setPresetNotice('');
 
-    // Auto-scale macros proportionally when grams change on an active preset
     if (name === 'grams' && activePresetBase && Number(value) > 0) {
       const ratio = Number(value) / activePresetBase.grams;
       setMealForm({
@@ -188,7 +195,6 @@ export default function MacroDashboard() {
       return;
     }
 
-    // If user manually edits foodName or macro fields, detach auto-scaling lock
     if (name !== 'grams') {
       setActivePresetBase(null);
     }
@@ -244,7 +250,6 @@ export default function MacroDashboard() {
         fatsG: Number(mealForm.fatsG || 0),
       });
 
-      // Reset form and refresh daily totals + trend overview
       setActivePresetBase(null);
       setMealForm({
         foodName: '',
@@ -283,7 +288,6 @@ export default function MacroDashboard() {
     }
   };
 
-  // Calculate progress bar percentages (capped at 100%)
   const calorieGoal = user?.dailyCalorieTarget || 3000;
   const proteinGoal = user?.dailyProteinTarget || 120;
 
@@ -302,6 +306,7 @@ export default function MacroDashboard() {
         loggedDays: 0,
         weightDelta: null,
         latestWeight: null,
+        actualWeeklyPaceKg: null,
       };
     }
 
@@ -324,6 +329,9 @@ export default function MacroDashboard() {
         ? roundOne(latestWeight - firstWeight)
         : null;
 
+    const actualWeeklyPaceKg =
+      weightDelta !== null ? roundOne((weightDelta / trendDays) * 7) : null;
+
     return {
       avgCalories: Math.round(totalCal / trendRows.length),
       avgProtein: roundOne(totalPro / trendRows.length),
@@ -331,8 +339,46 @@ export default function MacroDashboard() {
       loggedDays: loggedRows.length,
       weightDelta,
       latestWeight,
+      actualWeeklyPaceKg,
     };
-  }, [trendRows, calorieGoal, proteinGoal]);
+  }, [trendRows, calorieGoal, proteinGoal, trendDays]);
+
+  const paceCoach = useMemo(() => {
+    const selectedPaceObj =
+      PACE_TARGETS.find((p) => p.kgPerWeek === targetWeeklyGainKg) || PACE_TARGETS[1];
+    const targetPeriodGainKg = roundOne((targetWeeklyGainKg / 7) * trendDays);
+    const calorieGapVsGoal = trendMetrics.avgCalories - calorieGoal;
+
+    let paceStatusLabel = 'Awaiting Scale Data';
+    let paceToneClass = 'bg-zinc-900 text-zinc-400 border-zinc-800';
+    let paceSummary = `Log at least 2 scale weights in the ${trendDays}-day window to measure actual gain pace against ${targetWeeklyGainKg} kg/wk.`;
+
+    if (trendMetrics.actualWeeklyPaceKg !== null) {
+      const diffFromTarget = roundOne(trendMetrics.actualWeeklyPaceKg - targetWeeklyGainKg);
+      if (trendMetrics.actualWeeklyPaceKg < targetWeeklyGainKg * 0.6) {
+        paceStatusLabel = 'Below Target Pace';
+        paceToneClass = 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+        paceSummary = `Actual pace is ${trendMetrics.actualWeeklyPaceKg >= 0 ? '+' : ''}${trendMetrics.actualWeeklyPaceKg} kg/wk vs ${targetWeeklyGainKg} kg/wk target (${diffFromTarget >= 0 ? '+' : ''}${diffFromTarget} kg/wk). Consider adding ~150–250 kcal/day if sustained.`;
+      } else if (trendMetrics.actualWeeklyPaceKg > targetWeeklyGainKg * 1.45) {
+        paceStatusLabel = 'Fast Gain Pace';
+        paceToneClass = 'bg-orange-500/15 text-orange-300 border-orange-500/30';
+        paceSummary = `Actual pace is ${trendMetrics.actualWeeklyPaceKg >= 0 ? '+' : ''}${trendMetrics.actualWeeklyPaceKg} kg/wk vs ${targetWeeklyGainKg} kg/wk target. Watch water/fat creep and trim calories slightly if needed.`;
+      } else {
+        paceStatusLabel = 'On Surplus Pace';
+        paceToneClass = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+        paceSummary = `Actual pace (${trendMetrics.actualWeeklyPaceKg >= 0 ? '+' : ''}${trendMetrics.actualWeeklyPaceKg} kg/wk) tracks right inside your ${targetWeeklyGainKg} kg/wk bulking band.`;
+      }
+    }
+
+    return {
+      selectedPaceObj,
+      targetPeriodGainKg,
+      calorieGapVsGoal,
+      paceStatusLabel,
+      paceToneClass,
+      paceSummary,
+    };
+  }, [targetWeeklyGainKg, trendDays, trendMetrics, calorieGoal]);
 
   const allPresets = [...DEFAULT_PRESETS, ...customPresets];
 
@@ -604,6 +650,88 @@ export default function MacroDashboard() {
             ))}
           </div>
         )}
+      </div>
+
+      {/* Bulk Surplus & Pace Goal Calculator */}
+      <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-amber-500" />
+              Bulk Surplus &amp; Pace Calculator
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Compare your {trendDays}-day calorie average and scale shift against a target weekly gain rate
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {PACE_TARGETS.map((pace) => (
+              <button
+                key={pace.kgPerWeek}
+                type="button"
+                onClick={() => setTargetWeeklyGainKg(pace.kgPerWeek)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  targetWeeklyGainKg === pace.kgPerWeek
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                }`}
+              >
+                {pace.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Target {trendDays}-Day Gain</p>
+            <p className="text-base font-bold text-white mt-0.5">
+              +{paceCoach.targetPeriodGainKg} kg
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              Est. ~{paceCoach.selectedPaceObj.impliedDailySurplus} kcal/day surplus band
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Avg Intake vs Calorie Target</p>
+            <p
+              className={`text-base font-bold mt-0.5 ${
+                paceCoach.calorieGapVsGoal >= 0 ? 'text-emerald-400' : 'text-amber-400'
+              }`}
+            >
+              {paceCoach.calorieGapVsGoal >= 0 ? '+' : ''}
+              {paceCoach.calorieGapVsGoal.toLocaleString()} kcal/day
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              Avg {trendMetrics.avgCalories.toLocaleString()} vs {calorieGoal.toLocaleString()} kcal target
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Measured Weekly Pace</p>
+            <p className="text-base font-bold text-white mt-0.5">
+              {trendMetrics.actualWeeklyPaceKg !== null
+                ? `${trendMetrics.actualWeeklyPaceKg >= 0 ? '+' : ''}${trendMetrics.actualWeeklyPaceKg} kg/wk`
+                : '--'}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {trendMetrics.weightDelta !== null
+                ? `${trendMetrics.weightDelta >= 0 ? '+' : ''}${trendMetrics.weightDelta.toFixed(1)} kg across ${trendDays}d`
+                : 'Needs 2+ weight logs'}
+            </p>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <p className="text-xs text-zinc-300">{paceCoach.paceSummary}</p>
+          <span
+            className={`self-start sm:self-center shrink-0 px-2.5 py-1 rounded-full text-[11px] font-semibold border ${paceCoach.paceToneClass}`}
+          >
+            {paceCoach.paceStatusLabel}
+          </span>
+        </div>
       </div>
 
       {/* Weekly / Multi-Day Macro & Body Weight Trend Overview */}
