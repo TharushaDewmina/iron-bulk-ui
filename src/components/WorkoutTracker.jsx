@@ -16,6 +16,7 @@ import {
   X,
   Trophy,
   Copy,
+  BarChart3,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -96,6 +97,13 @@ const getTodayLocal = () => {
   return new Date(now - offset).toISOString().split('T')[0];
 };
 
+const parseLocalDateStartMs = (dateStr) => {
+  if (!dateStr) return NaN;
+  const [y, m, d] = String(dateStr).split('T')[0].split('-').map(Number);
+  if (!y || !m || !d) return NaN;
+  return new Date(y, m - 1, d).getTime();
+};
+
 export default function WorkoutTracker() {
   const [workoutDate, setWorkoutDate] = useState(getTodayLocal);
   const [splitType, setSplitType] = useState('UPPER');
@@ -130,6 +138,9 @@ export default function WorkoutTracker() {
   // Exercise-specific progression state
   const [selectedExerciseKey, setSelectedExerciseKey] = useState('');
 
+  // Consistency & split balance lookback window (7 or 14 days)
+  const [consistencyDays, setConsistencyDays] = useState(7);
+
   const fetchWorkouts = async () => {
     setLoading(true);
     setError('');
@@ -146,6 +157,53 @@ export default function WorkoutTracker() {
   useEffect(() => {
     fetchWorkouts();
   }, []);
+
+  // Rolling consistency & split balance summary ending today
+  const consistencySummary = useMemo(() => {
+    const todayStr = getTodayLocal();
+    const endMs = parseLocalDateStartMs(todayStr);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const startMs = endMs - (consistencyDays - 1) * dayMs;
+
+    const inWindow = workouts.filter((w) => {
+      const wMs = parseLocalDateStartMs(w.workoutDate);
+      return !Number.isNaN(wMs) && wMs >= startMs && wMs <= endMs;
+    });
+
+    const totalSets = inWindow.reduce((sum, w) => sum + (w.sets?.length || 0), 0);
+    const totalVolume = inWindow.reduce((sum, w) => sum + (Number(w.totalVolumeKg) || 0), 0);
+    const avgSessionVolume =
+      inWindow.length > 0 ? Math.round((totalVolume / inWindow.length) * 10) / 10 : 0;
+
+    const splitBreakdown = SPLIT_OPTIONS.map((opt) => {
+      const matching = inWindow.filter((w) => w.splitType === opt.value);
+      const sessions = matching.length;
+      const setsCount = matching.reduce((sum, w) => sum + (w.sets?.length || 0), 0);
+      const volumeKg = matching.reduce((sum, w) => sum + (Number(w.totalVolumeKg) || 0), 0);
+      const sharePct =
+        inWindow.length > 0 ? Math.round((sessions / inWindow.length) * 100) : 0;
+
+      return {
+        value: opt.value,
+        label: opt.label,
+        sessions,
+        setsCount,
+        volumeKg,
+        sharePct,
+      };
+    });
+
+    const activeSplitsCount = splitBreakdown.filter((s) => s.sessions > 0).length;
+
+    return {
+      sessionsCount: inWindow.length,
+      totalSets,
+      totalVolume,
+      avgSessionVolume,
+      activeSplitsCount,
+      splitBreakdown,
+    };
+  }, [workouts, consistencyDays]);
 
   // Historical baseline map per exercise: latest weight, peak weight, peak estimated 1RM
   const exerciseBaselines = useMemo(() => {
@@ -839,6 +897,105 @@ export default function WorkoutTracker() {
           <span>{submitting ? 'Saving Workout...' : 'Save Workout Session'}</span>
         </button>
       </form>
+
+      {/* Weekly Training Consistency & Split Balance Card */}
+      <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-amber-500" />
+              {consistencyDays}-Day Consistency &amp; Split Balance
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Recent session frequency, volume balance, and split distribution (click a split to filter)
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {[7, 14].map((days) => (
+              <button
+                key={days}
+                type="button"
+                onClick={() => setConsistencyDays(days)}
+                className={`px-3 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                  consistencyDays === days
+                    ? 'bg-amber-500 text-zinc-950 font-semibold'
+                    : 'bg-zinc-950 text-zinc-400 hover:text-white border border-zinc-800'
+                }`}
+              >
+                {days} Days
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Sessions ({consistencyDays}d)</p>
+            <p className="text-base font-bold text-white mt-0.5">
+              {consistencySummary.sessionsCount}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              {consistencySummary.activeSplitsCount} active {consistencySummary.activeSplitsCount === 1 ? 'split' : 'splits'}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Working Sets</p>
+            <p className="text-base font-bold text-emerald-400 mt-0.5">
+              {consistencySummary.totalSets}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Logged in window</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Window Tonnage</p>
+            <p className="text-base font-bold text-amber-400 mt-0.5">
+              {consistencySummary.totalVolume.toLocaleString()} kg
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Combined lift volume</p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Avg Session Tonnage</p>
+            <p className="text-base font-bold text-white mt-0.5">
+              {consistencySummary.avgSessionVolume.toLocaleString()} kg
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Per logged session</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {consistencySummary.splitBreakdown.map((split) => {
+            const isSelected = splitFilter === split.value;
+            return (
+              <button
+                key={split.value}
+                type="button"
+                onClick={() => setSplitFilter(isSelected ? 'ALL' : split.value)}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  isSelected
+                    ? 'bg-amber-500/15 border-amber-500/60'
+                    : 'bg-zinc-950 border-zinc-800/80 hover:border-zinc-700'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold text-white">{split.label}</span>
+                  <span className="text-[10px] font-semibold text-amber-400">
+                    {split.sharePct}%
+                  </span>
+                </div>
+                <p className="text-sm font-bold text-zinc-200 mt-1">
+                  {split.sessions} {split.sessions === 1 ? 'sess' : 'sess'}
+                </p>
+                <p className="text-[10px] text-zinc-500 mt-0.5">
+                  {split.setsCount} sets • {split.volumeKg.toLocaleString()} kg
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Exercise-Specific Progression Tracker */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
