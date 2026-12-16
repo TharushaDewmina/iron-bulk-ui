@@ -1,5 +1,13 @@
-import { useState, useEffect } from 'react';
-import { Scale, TrendingUp, Calendar, Trash2, CheckCircle2, Activity } from 'lucide-react';
+import { useState, useEffect, useMemo } from 'react';
+import {
+  Scale,
+  TrendingUp,
+  Calendar,
+  Trash2,
+  CheckCircle2,
+  Activity,
+  Gauge,
+} from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
 export default function BodyWeightTracker() {
@@ -73,18 +81,92 @@ export default function BodyWeightTracker() {
     }
   };
 
+  // Ensure chronological order (oldest -> newest) for accurate rolling windows & chart
+  const orderedEntries = useMemo(() => {
+    return [...entries].sort((a, b) =>
+      String(a.logDate || '').localeCompare(String(b.logDate || ''))
+    );
+  }, [entries]);
+
+  const roundOne = (val) => Math.round(val * 10) / 10;
+
   // Telemetry metrics
-  const latestEntry = entries.length > 0 ? entries[entries.length - 1] : null;
-  const firstEntry = entries.length > 0 ? entries[0] : null;
+  const latestEntry = orderedEntries.length > 0 ? orderedEntries[orderedEntries.length - 1] : null;
+  const firstEntry = orderedEntries.length > 0 ? orderedEntries[0] : null;
   const totalDelta =
     latestEntry && firstEntry ? latestEntry.weightKg - firstEntry.weightKg : null;
 
-  // Rolling 7-entry average weight (smooths out daily water/glycogen fluctuations)
-  const lastSeven = entries.slice(-7);
-  const sevenDayAvg =
-    lastSeven.length > 0
-      ? lastSeven.reduce((acc, item) => acc + item.weightKg, 0) / lastSeven.length
-      : null;
+  const rollingTrend = useMemo(() => {
+    if (orderedEntries.length === 0) {
+      return {
+        sevenDayAvg: null,
+        fourteenDayAvg: null,
+        latestVsSevenAvg: null,
+        rollingWindowDelta: null,
+        statusLabel: 'Building Baseline',
+        statusTone: 'bg-zinc-900 text-zinc-400 border-zinc-800',
+        guidance: 'Log your morning weight to start computing rolling averages.',
+      };
+    }
+
+    const lastSeven = orderedEntries.slice(-7);
+    const sevenDayAvg = roundOne(
+      lastSeven.reduce((acc, item) => acc + Number(item.weightKg || 0), 0) / lastSeven.length
+    );
+
+    const lastFourteen = orderedEntries.slice(-14);
+    const fourteenDayAvg = roundOne(
+      lastFourteen.reduce((acc, item) => acc + Number(item.weightKg || 0), 0) /
+        lastFourteen.length
+    );
+
+    const latestVsSevenAvg =
+      latestEntry !== null ? roundOne(Number(latestEntry.weightKg) - sevenDayAvg) : null;
+
+    const priorSeven = orderedEntries.slice(-14, -7);
+    const priorSevenAvg =
+      priorSeven.length > 0
+        ? roundOne(
+            priorSeven.reduce((acc, item) => acc + Number(item.weightKg || 0), 0) /
+              priorSeven.length
+          )
+        : null;
+
+    const rollingWindowDelta =
+      priorSevenAvg !== null ? roundOne(sevenDayAvg - priorSevenAvg) : null;
+
+    let statusLabel = 'Building Baseline';
+    let statusTone = 'bg-zinc-900 text-zinc-400 border-zinc-800';
+    let guidance = `7-log rolling average is ${sevenDayAvg.toFixed(1)} kg across ${lastSeven.length} ${
+      lastSeven.length === 1 ? 'entry' : 'entries'
+    }. Log 8+ entries to compare against the prior 7-log window.`;
+
+    if (rollingWindowDelta !== null) {
+      if (rollingWindowDelta >= 0.15) {
+        statusLabel = 'Trending Up';
+        statusTone = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+        guidance = `7-log rolling average rose +${rollingWindowDelta.toFixed(1)} kg vs the prior 7-log window (${priorSevenAvg.toFixed(1)} kg -> ${sevenDayAvg.toFixed(1)} kg).`;
+      } else if (rollingWindowDelta <= -0.15) {
+        statusLabel = 'Trending Down';
+        statusTone = 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+        guidance = `7-log rolling average shifted ${rollingWindowDelta.toFixed(1)} kg vs the prior 7-log window (${priorSevenAvg.toFixed(1)} kg -> ${sevenDayAvg.toFixed(1)} kg).`;
+      } else {
+        statusLabel = 'Steady / Holding';
+        statusTone = 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+        guidance = `7-log rolling average is holding steady (${rollingWindowDelta >= 0 ? '+' : ''}${rollingWindowDelta.toFixed(1)} kg vs prior window at ${priorSevenAvg.toFixed(1)} kg).`;
+      }
+    }
+
+    return {
+      sevenDayAvg,
+      fourteenDayAvg,
+      latestVsSevenAvg,
+      rollingWindowDelta,
+      statusLabel,
+      statusTone,
+      guidance,
+    };
+  }, [orderedEntries, latestEntry]);
 
   // SVG chart dimensions & coordinate mapping
   const svgWidth = 640;
@@ -93,19 +175,19 @@ export default function BodyWeightTracker() {
   const padY = 24;
 
   const buildChartPoints = () => {
-    if (entries.length === 0) return [];
-    const weights = entries.map((e) => e.weightKg);
+    if (orderedEntries.length === 0) return [];
+    const weights = orderedEntries.map((e) => e.weightKg);
     const rawMin = Math.min(...weights);
     const rawMax = Math.max(...weights);
     // Pad Y range by at least 0.5 kg on each side so flat/small gains stay clearly visible
     const minW = rawMin - 0.5;
     const maxW = rawMax === rawMin ? rawMax + 0.5 : rawMax + 0.5;
 
-    return entries.map((entry, idx) => {
+    return orderedEntries.map((entry, idx) => {
       const x =
-        entries.length === 1
+        orderedEntries.length === 1
           ? svgWidth / 2
-          : padX + (idx / (entries.length - 1)) * (svgWidth - padX * 2);
+          : padX + (idx / (orderedEntries.length - 1)) * (svgWidth - padX * 2);
       const ratio = (entry.weightKg - minW) / (maxW - minW);
       const y = svgHeight - padY - ratio * (svgHeight - padY * 2);
       return { ...entry, x, y };
@@ -122,7 +204,7 @@ export default function BodyWeightTracker() {
       : '';
 
   // Display newest entries first in the history table/list
-  const reversedEntries = [...entries].reverse();
+  const reversedEntries = [...orderedEntries].reverse();
 
   return (
     <div className="space-y-6">
@@ -162,7 +244,9 @@ export default function BodyWeightTracker() {
             <Activity className="w-4 h-4 text-emerald-400" />
           </div>
           <p className="text-2xl font-bold text-white">
-            {sevenDayAvg !== null ? `${sevenDayAvg.toFixed(1)} kg` : '--'}
+            {rollingTrend.sevenDayAvg !== null
+              ? `${rollingTrend.sevenDayAvg.toFixed(1)} kg`
+              : '--'}
           </p>
           <p className="text-[11px] text-zinc-500 mt-0.5">
             Smooths daily glycogen & water shifts
@@ -188,8 +272,87 @@ export default function BodyWeightTracker() {
               : `${totalDelta >= 0 ? '+' : ''}${totalDelta.toFixed(1)} kg`}
           </p>
           <p className="text-[11px] text-zinc-500 mt-0.5">
-            Across {entries.length} logged {entries.length === 1 ? 'day' : 'days'}
+            Across {orderedEntries.length} logged {orderedEntries.length === 1 ? 'day' : 'days'}
           </p>
+        </div>
+      </div>
+
+      {/* Rolling Weight Average & Trend Card */}
+      <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-amber-500" />
+              Rolling Weight Average &amp; Trend
+            </h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Smoothed scale averages, latest reading variance, and prior-window shift
+            </p>
+          </div>
+
+          <span
+            className={`self-start sm:self-center px-2.5 py-1 rounded-full text-[11px] font-semibold border ${rollingTrend.statusTone}`}
+          >
+            {rollingTrend.statusLabel}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">14-Log Rolling Average</p>
+            <p className="text-base font-bold text-white mt-0.5">
+              {rollingTrend.fourteenDayAvg !== null
+                ? `${rollingTrend.fourteenDayAvg.toFixed(1)} kg`
+                : '--'}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              Across up to 14 recent weigh-ins
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">Latest vs 7-Log Avg</p>
+            <p
+              className={`text-base font-bold mt-0.5 ${
+                rollingTrend.latestVsSevenAvg === null
+                  ? 'text-white'
+                  : rollingTrend.latestVsSevenAvg >= 0
+                  ? 'text-emerald-400'
+                  : 'text-amber-400'
+              }`}
+            >
+              {rollingTrend.latestVsSevenAvg !== null
+                ? `${rollingTrend.latestVsSevenAvg >= 0 ? '+' : ''}${rollingTrend.latestVsSevenAvg.toFixed(1)} kg`
+                : '--'}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              Daily water / carb variance check
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
+            <p className="text-[10px] uppercase text-zinc-500">7-Log Window Shift</p>
+            <p
+              className={`text-base font-bold mt-0.5 ${
+                rollingTrend.rollingWindowDelta === null
+                  ? 'text-white'
+                  : rollingTrend.rollingWindowDelta >= 0
+                  ? 'text-emerald-400'
+                  : 'text-amber-400'
+              }`}
+            >
+              {rollingTrend.rollingWindowDelta !== null
+                ? `${rollingTrend.rollingWindowDelta >= 0 ? '+' : ''}${rollingTrend.rollingWindowDelta.toFixed(1)} kg`
+                : '--'}
+            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">
+              Current 7 logs vs prior 7 logs
+            </p>
+          </div>
+        </div>
+
+        <div className="p-3 rounded-xl bg-zinc-950 border border-zinc-800/80 text-xs text-zinc-300">
+          {rollingTrend.guidance}
         </div>
       </div>
 
@@ -264,16 +427,16 @@ export default function BodyWeightTracker() {
           <h3 className="text-sm font-semibold text-white uppercase tracking-wider">
             Bulking Trend Line
           </h3>
-          {entries.length > 0 && (
+          {orderedEntries.length > 0 && (
             <span className="text-xs text-zinc-400">
-              {entries[0].logDate} → {entries[entries.length - 1].logDate}
+              {orderedEntries[0].logDate} → {orderedEntries[orderedEntries.length - 1].logDate}
             </span>
           )}
         </div>
 
         {loading ? (
           <p className="text-sm text-zinc-400 py-8 text-center">Loading chart telemetry...</p>
-        ) : entries.length < 2 ? (
+        ) : orderedEntries.length < 2 ? (
           <p className="text-sm text-zinc-500 py-8 text-center">
             Log at least 2 days of body weight entries to render your trend curve.
           </p>
