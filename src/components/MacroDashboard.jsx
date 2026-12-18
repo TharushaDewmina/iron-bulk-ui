@@ -11,6 +11,7 @@ import {
   TrendingUp,
   Scale,
   Gauge,
+  Download,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 import { useAuth } from '../context/AuthContext';
@@ -50,22 +51,18 @@ const buildDateRangeEndingAt = (endDateStr, daysCount) => {
 export default function MacroDashboard() {
   const { user } = useAuth();
 
-  // Default to today's local date in YYYY-MM-DD format
   const [selectedDate, setSelectedDate] = useState(() => formatLocalDate(new Date()));
-
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [presetNotice, setPresetNotice] = useState('');
 
-  // Weekly / 14-day trend window & bulking pace goal state
   const [trendDays, setTrendDays] = useState(7);
   const [targetWeeklyGainKg, setTargetWeeklyGainKg] = useState(0.35);
   const [trendRows, setTrendRows] = useState([]);
   const [trendLoading, setTrendLoading] = useState(false);
 
-  // Custom user-saved presets persisted in localStorage
   const [customPresets, setCustomPresets] = useState(() => {
     try {
       const saved = localStorage.getItem('ironbulk_custom_presets');
@@ -75,10 +72,8 @@ export default function MacroDashboard() {
     }
   });
 
-  // Tracks active preset base ratios so editing grams scales macros automatically
   const [activePresetBase, setActivePresetBase] = useState(null);
 
-  // Form state matching MealLogRequest.java
   const [mealForm, setMealForm] = useState({
     foodName: '',
     grams: '',
@@ -288,6 +283,34 @@ export default function MacroDashboard() {
     }
   };
 
+  const handleExportTrendsCsv = () => {
+    const headers = ['date', 'calories', 'proteinG', 'carbsG', 'fatsG', 'mealsCount', 'weightKg'];
+    const escapeCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const lines = [
+      headers.join(','),
+      ...trendRows.map((row) =>
+        [
+          row.date,
+          row.calories,
+          row.proteinG,
+          row.carbsG,
+          row.fatsG,
+          row.mealsCount,
+          row.weightKg ?? '',
+        ]
+          .map(escapeCsv)
+          .join(',')
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ironbulk-macros-${trendDays}d-${selectedDate}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const calorieGoal = user?.dailyCalorieTarget || 3000;
   const proteinGoal = user?.dailyProteinTarget || 120;
 
@@ -384,7 +407,6 @@ export default function MacroDashboard() {
 
   return (
     <div className="space-y-6">
-      {/* Top Bar: Title & Date Picker */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-white">Daily Macro Telemetry</h2>
@@ -402,23 +424,19 @@ export default function MacroDashboard() {
         </div>
       </div>
 
-      {/* Error Message */}
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400">
           {error}
         </div>
       )}
 
-      {/* Preset Saved Notice */}
       {presetNotice && (
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-sm text-emerald-400">
           {presetNotice}
         </div>
       )}
 
-      {/* Progress Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Calories Card */}
         <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -437,7 +455,6 @@ export default function MacroDashboard() {
           </div>
         </div>
 
-        {/* Protein Card */}
         <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -457,7 +474,6 @@ export default function MacroDashboard() {
         </div>
       </div>
 
-      {/* Add Weighed Meal Form */}
       <form
         onSubmit={handleAddMeal}
         className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4"
@@ -473,7 +489,6 @@ export default function MacroDashboard() {
           )}
         </div>
 
-        {/* Quick-Add Staple Meal Presets */}
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-400">
             <Zap className="w-3.5 h-3.5 text-amber-500" />
@@ -574,7 +589,6 @@ export default function MacroDashboard() {
           </div>
         </div>
 
-        {/* Optional Carbs, Fats & Save Preset Row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 items-end">
           <div>
             <label className="block text-[11px] text-zinc-400 uppercase mb-1">Carbs (g) - Opt</label>
@@ -615,7 +629,6 @@ export default function MacroDashboard() {
         </div>
       </form>
 
-      {/* Logged Meals List */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800">
         <h3 className="text-sm font-semibold text-white uppercase tracking-wider mb-4">
           Logged Meals ({summary?.meals?.length || 0})
@@ -631,8 +644,7 @@ export default function MacroDashboard() {
               <div key={meal.id} className="py-3 flex items-center justify-between gap-4">
                 <div>
                   <p className="text-sm font-medium text-white">
-                    {meal.foodName}{' '}
-                    <span className="text-xs text-zinc-400">({meal.grams}g)</span>
+                    {meal.foodName} <span className="text-xs text-zinc-400">({meal.grams}g)</span>
                   </p>
                   <p className="text-xs text-zinc-400 mt-0.5">
                     {meal.calories} kcal • {meal.proteinG}g P • {meal.carbsG}g C • {meal.fatsG}g F
@@ -652,7 +664,6 @@ export default function MacroDashboard() {
         )}
       </div>
 
-      {/* Bulk Surplus & Pace Goal Calculator */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -686,9 +697,7 @@ export default function MacroDashboard() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
             <p className="text-[10px] uppercase text-zinc-500">Target {trendDays}-Day Gain</p>
-            <p className="text-base font-bold text-white mt-0.5">
-              +{paceCoach.targetPeriodGainKg} kg
-            </p>
+            <p className="text-base font-bold text-white mt-0.5">+{paceCoach.targetPeriodGainKg} kg</p>
             <p className="text-[11px] text-zinc-500 mt-0.5">
               Est. ~{paceCoach.selectedPaceObj.impliedDailySurplus} kcal/day surplus band
             </p>
@@ -734,7 +743,6 @@ export default function MacroDashboard() {
         </div>
       </div>
 
-      {/* Weekly / Multi-Day Macro & Body Weight Trend Overview */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -747,7 +755,16 @@ export default function MacroDashboard() {
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportTrendsCsv}
+              disabled={trendRows.length === 0}
+              className="px-3 py-1 rounded-lg text-xs font-medium bg-zinc-950 hover:bg-zinc-800 disabled:opacity-40 border border-zinc-800 text-zinc-200 flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-500" />
+              <span>CSV</span>
+            </button>
             {[7, 14].map((days) => (
               <button
                 key={days}
@@ -765,7 +782,6 @@ export default function MacroDashboard() {
           </div>
         </div>
 
-        {/* Trend Summary Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
             <p className="text-[10px] uppercase text-zinc-500">Avg Daily Calories</p>
@@ -821,7 +837,6 @@ export default function MacroDashboard() {
           </div>
         </div>
 
-        {/* Day-by-Day Rows */}
         {trendLoading ? (
           <p className="text-sm text-zinc-400">Aggregating {trendDays}-day macro &amp; weight trend...</p>
         ) : (

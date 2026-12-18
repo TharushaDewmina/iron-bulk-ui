@@ -17,6 +17,9 @@ import {
   Trophy,
   Copy,
   BarChart3,
+  ArrowUp,
+  ArrowDown,
+  Download,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -82,7 +85,6 @@ const DEFAULT_ROUTINE_PRESETS = [
 
 const normalizeExerciseKey = (name) => (name || '').trim().replace(/\s+/g, ' ').toLowerCase();
 
-// Epley formula: weight * (1 + reps / 30), rounded to 1 decimal place
 const calcEstimated1RM = (weightKg, reps) => {
   const w = Number(weightKg) || 0;
   const r = Number(reps) || 0;
@@ -109,19 +111,16 @@ export default function WorkoutTracker() {
   const [splitType, setSplitType] = useState('UPPER');
   const [notes, setNotes] = useState('');
 
-  // Dynamic list of sets for the current session
   const [sets, setSets] = useState([
     { exerciseName: '', setNumber: 1, weightKg: '', reps: '', isDropSet: false },
   ]);
 
-  // All logged workouts from backend (used for history + progressive overload comparison)
   const [workouts, setWorkouts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [presetNotice, setPresetNotice] = useState('');
 
-  // Custom workout presets persisted in localStorage
   const [customPresets, setCustomPresets] = useState(() => {
     try {
       const saved = localStorage.getItem('ironbulk_workout_presets');
@@ -131,14 +130,9 @@ export default function WorkoutTracker() {
     }
   });
 
-  // History filter state
   const [splitFilter, setSplitFilter] = useState('ALL');
   const [exerciseQuery, setExerciseQuery] = useState('');
-
-  // Exercise-specific progression state
   const [selectedExerciseKey, setSelectedExerciseKey] = useState('');
-
-  // Consistency & split balance lookback window (7 or 14 days)
   const [consistencyDays, setConsistencyDays] = useState(7);
 
   const fetchWorkouts = async () => {
@@ -158,7 +152,6 @@ export default function WorkoutTracker() {
     fetchWorkouts();
   }, []);
 
-  // Rolling consistency & split balance summary ending today
   const consistencySummary = useMemo(() => {
     const todayStr = getTodayLocal();
     const endMs = parseLocalDateStartMs(todayStr);
@@ -205,7 +198,6 @@ export default function WorkoutTracker() {
     };
   }, [workouts, consistencyDays]);
 
-  // Historical baseline map per exercise: latest weight, peak weight, peak estimated 1RM
   const exerciseBaselines = useMemo(() => {
     const map = new Map();
 
@@ -329,7 +321,6 @@ export default function WorkoutTracker() {
     localStorage.setItem('ironbulk_workout_presets', JSON.stringify(updated));
   };
 
-  // Build unique exercise options from logged workouts
   const availableExercises = useMemo(() => {
     const map = new Map();
 
@@ -495,6 +486,25 @@ export default function WorkoutTracker() {
     ]);
   };
 
+  const handleDuplicateSetRow = (index) => {
+    setPresetNotice('');
+    const source = sets[index];
+    if (!source) return;
+    const next = [...sets];
+    next.splice(index + 1, 0, { ...source });
+    setSets(next.map((s, idx) => ({ ...s, setNumber: idx + 1 })));
+  };
+
+  const handleMoveSetRow = (index, direction) => {
+    const targetIndex = index + direction;
+    if (targetIndex < 0 || targetIndex >= sets.length) return;
+    setPresetNotice('');
+    const next = [...sets];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIndex, 0, moved);
+    setSets(next.map((s, idx) => ({ ...s, setNumber: idx + 1 })));
+  };
+
   const handleRemoveSetRow = (index) => {
     if (sets.length === 1) return;
     setSets(sets.filter((_, idx) => idx !== index));
@@ -560,6 +570,47 @@ export default function WorkoutTracker() {
     setExerciseQuery('');
   };
 
+  const handleExportWorkoutsCsv = () => {
+    const headers = [
+      'workoutDate',
+      'splitType',
+      'exerciseName',
+      'setNumber',
+      'weightKg',
+      'reps',
+      'isDropSet',
+      'estimated1RM',
+      'notes',
+    ];
+    const escapeCsv = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const rows = [];
+
+    filteredWorkouts.forEach((workout) => {
+      (workout.sets || []).forEach((s) => {
+        rows.push([
+          workout.workoutDate,
+          workout.splitType,
+          s.exerciseName,
+          s.setNumber,
+          s.weightKg,
+          s.reps,
+          Boolean(s.isDropSet),
+          calcEstimated1RM(s.weightKg, s.reps),
+          workout.notes || '',
+        ]);
+      });
+    });
+
+    const csv = [headers.join(','), ...rows.map((r) => r.map(escapeCsv).join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ironbulk-workouts-${getTodayLocal()}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
   const handleSaveWorkout = async (e) => {
     e.preventDefault();
     setSubmitting(true);
@@ -609,7 +660,6 @@ export default function WorkoutTracker() {
 
   return (
     <div className="space-y-6">
-      {/* Header & Live Volume Telemetry */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-white">Workout &amp; Progressive Overload</h2>
@@ -618,7 +668,6 @@ export default function WorkoutTracker() {
           </p>
         </div>
 
-        {/* Live Session Volume Badge */}
         <div className="flex items-center gap-3 bg-zinc-900 border border-zinc-800 px-4 py-2.5 rounded-2xl">
           <TrendingUp className="w-5 h-5 text-amber-500" />
           <div>
@@ -643,21 +692,18 @@ export default function WorkoutTracker() {
         </div>
       </div>
 
-      {/* Error Banner */}
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400">
           {error}
         </div>
       )}
 
-      {/* Preset / Repeat Notice Banner */}
       {presetNotice && (
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-sm text-emerald-400">
           {presetNotice}
         </div>
       )}
 
-      {/* Log Workout Form */}
       <form
         onSubmit={handleSaveWorkout}
         className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-5"
@@ -675,7 +721,6 @@ export default function WorkoutTracker() {
           )}
         </div>
 
-        {/* Session Metadata Row */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label className="block text-[11px] text-zinc-400 uppercase mb-1">Split Type</label>
@@ -694,15 +739,13 @@ export default function WorkoutTracker() {
 
           <div>
             <label className="block text-[11px] text-zinc-400 uppercase mb-1">Workout Date</label>
-            <div className="relative">
-              <input
-                type="date"
-                required
-                value={workoutDate}
-                onChange={(e) => setWorkoutDate(e.target.value)}
-                className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-white focus:outline-none focus:border-amber-500"
-              />
-            </div>
+            <input
+              type="date"
+              required
+              value={workoutDate}
+              onChange={(e) => setWorkoutDate(e.target.value)}
+              className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-xl text-sm text-white focus:outline-none focus:border-amber-500"
+            />
           </div>
 
           <div>
@@ -717,7 +760,6 @@ export default function WorkoutTracker() {
           </div>
         </div>
 
-        {/* Quick-Load Routine Presets */}
         <div className="space-y-2 p-3 rounded-xl bg-zinc-950/80 border border-zinc-800/80">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-zinc-400">
@@ -761,7 +803,6 @@ export default function WorkoutTracker() {
           </div>
         </div>
 
-        {/* Dynamic Exercise Sets Builder */}
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-zinc-300 uppercase tracking-wider">
@@ -860,8 +901,34 @@ export default function WorkoutTracker() {
                     )}
                   </div>
 
-                  <div className="col-span-12 sm:col-span-2 flex items-center justify-end gap-2">
-                    <label className="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer select-none">
+                  <div className="col-span-12 sm:col-span-2 flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleMoveSetRow(index, -1)}
+                      disabled={index === 0}
+                      title="Move set up"
+                      className="p-1 text-zinc-500 hover:text-white disabled:opacity-30 transition cursor-pointer"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveSetRow(index, 1)}
+                      disabled={index === sets.length - 1}
+                      title="Move set down"
+                      className="p-1 text-zinc-500 hover:text-white disabled:opacity-30 transition cursor-pointer"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateSetRow(index)}
+                      title="Duplicate set"
+                      className="p-1 text-zinc-500 hover:text-amber-300 transition cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    <label className="flex items-center gap-1 text-[11px] text-zinc-400 cursor-pointer select-none ml-0.5">
                       <input
                         type="checkbox"
                         checked={set.isDropSet}
@@ -1070,9 +1137,7 @@ export default function WorkoutTracker() {
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-white">
-                        {entry.workoutDate}
-                      </span>
+                      <span className="text-xs font-semibold text-white">{entry.workoutDate}</span>
                       <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-bold text-amber-400">
                         {entry.splitType}
                       </span>
@@ -1129,9 +1194,7 @@ export default function WorkoutTracker() {
                             (~{s.e1rm}kg 1RM)
                           </span>
                           {s.isPR && (
-                            <span className="ml-1.5 text-[10px] text-amber-300 font-bold">
-                              PR
-                            </span>
+                            <span className="ml-1.5 text-[10px] text-amber-300 font-bold">PR</span>
                           )}
                           {s.isDropSet && (
                             <span className="ml-1 text-[10px] text-amber-400 font-semibold">
@@ -1158,7 +1221,7 @@ export default function WorkoutTracker() {
             {hasActiveFilters ? ` of ${workouts.length}` : ''})
           </h3>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 sm:w-64">
               <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -1169,6 +1232,16 @@ export default function WorkoutTracker() {
                 className="w-full pl-8 pr-3 py-1.5 bg-zinc-950 border border-zinc-800 rounded-xl text-xs text-white focus:outline-none focus:border-amber-500"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={handleExportWorkoutsCsv}
+              disabled={filteredWorkouts.length === 0}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-800 disabled:opacity-40 border border-zinc-800 text-xs text-zinc-200 transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-500" />
+              <span>CSV</span>
+            </button>
 
             {hasActiveFilters && (
               <button
@@ -1308,9 +1381,7 @@ export default function WorkoutTracker() {
                     </div>
                   </div>
 
-                  {workout.notes && (
-                    <p className="text-xs text-zinc-400 italic">{workout.notes}</p>
-                  )}
+                  {workout.notes && <p className="text-xs text-zinc-400 italic">{workout.notes}</p>}
 
                   {workout.sets && workout.sets.length > 0 && (
                     <div className="flex flex-wrap gap-2">

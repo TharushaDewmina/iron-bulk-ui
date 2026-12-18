@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Activity,
   Gauge,
+  Download,
 } from 'lucide-react';
 import axiosClient from '../api/axiosClient';
 
@@ -81,7 +82,6 @@ export default function BodyWeightTracker() {
     }
   };
 
-  // Ensure chronological order (oldest -> newest) for accurate rolling windows & chart
   const orderedEntries = useMemo(() => {
     return [...entries].sort((a, b) =>
       String(a.logDate || '').localeCompare(String(b.logDate || ''))
@@ -90,7 +90,6 @@ export default function BodyWeightTracker() {
 
   const roundOne = (val) => Math.round(val * 10) / 10;
 
-  // Telemetry metrics
   const latestEntry = orderedEntries.length > 0 ? orderedEntries[orderedEntries.length - 1] : null;
   const firstEntry = orderedEntries.length > 0 ? orderedEntries[0] : null;
   const totalDelta =
@@ -168,62 +167,115 @@ export default function BodyWeightTracker() {
     };
   }, [orderedEntries, latestEntry]);
 
-  // SVG chart dimensions & coordinate mapping
+  const handleExportWeightsJson = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      module: 'body-weight-telemetry',
+      totalEntries: orderedEntries.length,
+      rollingTrend,
+      entries: orderedEntries,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `ironbulk-weights-${getTodayLocal()}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // SVG chart dimensions & coordinate mapping (raw weight + 7-log rolling overlay)
   const svgWidth = 640;
   const svgHeight = 200;
   const padX = 42;
   const padY = 24;
 
-  const buildChartPoints = () => {
-    if (orderedEntries.length === 0) return [];
-    const weights = orderedEntries.map((e) => e.weightKg);
-    const rawMin = Math.min(...weights);
-    const rawMax = Math.max(...weights);
-    // Pad Y range by at least 0.5 kg on each side so flat/small gains stay clearly visible
+  const { chartPoints, polylinePoints, rollingPolylinePoints, areaPoints } = useMemo(() => {
+    if (orderedEntries.length === 0) {
+      return {
+        chartPoints: [],
+        polylinePoints: '',
+        rollingPolylinePoints: '',
+        areaPoints: '',
+      };
+    }
+
+    const rollingSeries = orderedEntries.map((_, idx) => {
+      const slice = orderedEntries.slice(Math.max(0, idx - 6), idx + 1);
+      const avg =
+        slice.reduce((sum, item) => sum + Number(item.weightKg || 0), 0) / slice.length;
+      return roundOne(avg);
+    });
+
+    const allVals = [
+      ...orderedEntries.map((e) => Number(e.weightKg || 0)),
+      ...rollingSeries,
+    ];
+    const rawMin = Math.min(...allVals);
+    const rawMax = Math.max(...allVals);
     const minW = rawMin - 0.5;
     const maxW = rawMax === rawMin ? rawMax + 0.5 : rawMax + 0.5;
 
-    return orderedEntries.map((entry, idx) => {
+    const toY = (val) => {
+      const ratio = (val - minW) / (maxW - minW);
+      return svgHeight - padY - ratio * (svgHeight - padY * 2);
+    };
+
+    const points = orderedEntries.map((entry, idx) => {
       const x =
         orderedEntries.length === 1
           ? svgWidth / 2
           : padX + (idx / (orderedEntries.length - 1)) * (svgWidth - padX * 2);
-      const ratio = (entry.weightKg - minW) / (maxW - minW);
-      const y = svgHeight - padY - ratio * (svgHeight - padY * 2);
-      return { ...entry, x, y };
+      const y = toY(Number(entry.weightKg || 0));
+      const rollingAvg = rollingSeries[idx];
+      const rollingY = toY(rollingAvg);
+      return { ...entry, x, y, rollingAvg, rollingY };
     });
-  };
 
-  const chartPoints = buildChartPoints();
-  const polylinePoints = chartPoints.map((p) => `${p.x},${p.y}`).join(' ');
-  const areaPoints =
-    chartPoints.length > 1
-      ? `${chartPoints[0].x},${svgHeight - padY} ${polylinePoints} ${
-          chartPoints[chartPoints.length - 1].x
-        },${svgHeight - padY}`
-      : '';
+    const line = points.map((p) => `${p.x},${p.y}`).join(' ');
+    const rollingLine = points.map((p) => `${p.x},${p.rollingY}`).join(' ');
+    const area =
+      points.length > 1
+        ? `${points[0].x},${svgHeight - padY} ${line} ${points[points.length - 1].x},${svgHeight - padY}`
+        : '';
 
-  // Display newest entries first in the history table/list
+    return {
+      chartPoints: points,
+      polylinePoints: line,
+      rollingPolylinePoints: rollingLine,
+      areaPoints: area,
+    };
+  }, [orderedEntries]);
+
   const reversedEntries = [...orderedEntries].reverse();
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h2 className="text-xl font-bold text-white">Body Weight Telemetry & Bulking Trend</h2>
-        <p className="text-xs text-zinc-400">
-          Log fasted morning weight to monitor real surplus gain and smooth water swings
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-white">Body Weight Telemetry & Bulking Trend</h2>
+          <p className="text-xs text-zinc-400">
+            Log fasted morning weight to monitor real surplus gain and smooth water swings
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExportWeightsJson}
+          disabled={orderedEntries.length === 0}
+          className="self-start sm:self-auto px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 border border-zinc-800 text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 text-amber-500" />
+          <span>Export JSON</span>
+        </button>
       </div>
 
-      {/* Error Banner */}
       {error && (
         <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-sm text-red-400">
           {error}
         </div>
       )}
 
-      {/* Telemetry Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-4 rounded-2xl bg-zinc-900 border border-zinc-800">
           <div className="flex items-center justify-between text-xs text-zinc-400 mb-1">
@@ -277,7 +329,6 @@ export default function BodyWeightTracker() {
         </div>
       </div>
 
-      {/* Rolling Weight Average & Trend Card */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
@@ -305,9 +356,7 @@ export default function BodyWeightTracker() {
                 ? `${rollingTrend.fourteenDayAvg.toFixed(1)} kg`
                 : '--'}
             </p>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              Across up to 14 recent weigh-ins
-            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Across up to 14 recent weigh-ins</p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
@@ -325,9 +374,7 @@ export default function BodyWeightTracker() {
                 ? `${rollingTrend.latestVsSevenAvg >= 0 ? '+' : ''}${rollingTrend.latestVsSevenAvg.toFixed(1)} kg`
                 : '--'}
             </p>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              Daily water / carb variance check
-            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Daily water / carb variance check</p>
           </div>
 
           <div className="p-3.5 rounded-xl bg-zinc-950 border border-zinc-800/80">
@@ -345,9 +392,7 @@ export default function BodyWeightTracker() {
                 ? `${rollingTrend.rollingWindowDelta >= 0 ? '+' : ''}${rollingTrend.rollingWindowDelta.toFixed(1)} kg`
                 : '--'}
             </p>
-            <p className="text-[11px] text-zinc-500 mt-0.5">
-              Current 7 logs vs prior 7 logs
-            </p>
+            <p className="text-[11px] text-zinc-500 mt-0.5">Current 7 logs vs prior 7 logs</p>
           </div>
         </div>
 
@@ -356,7 +401,6 @@ export default function BodyWeightTracker() {
         </div>
       </div>
 
-      {/* Log / Upsert Weight Form */}
       <form
         onSubmit={handleSaveWeight}
         className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-4"
@@ -421,12 +465,25 @@ export default function BodyWeightTracker() {
         </div>
       </form>
 
-      {/* Bulking Trend SVG Chart */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-white uppercase tracking-wider">
-            Bulking Trend Line
-          </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-4">
+            <h3 className="text-sm font-semibold text-white uppercase tracking-wider">
+              Bulking Trend Line
+            </h3>
+            {orderedEntries.length >= 2 && (
+              <div className="flex items-center gap-3 text-[11px] text-zinc-400">
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-0.5 bg-amber-500 inline-block" />
+                  Scale kg
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-0.5 bg-emerald-400 inline-block" />
+                  7-Log Avg
+                </span>
+              </div>
+            )}
+          </div>
           {orderedEntries.length > 0 && (
             <span className="text-xs text-zinc-400">
               {orderedEntries[0].logDate} → {orderedEntries[orderedEntries.length - 1].logDate}
@@ -453,15 +510,7 @@ export default function BodyWeightTracker() {
                 </linearGradient>
               </defs>
 
-              {/* Horizontal subtle baseline lines */}
-              <line
-                x1={padX}
-                y1={padY}
-                x2={svgWidth - padX}
-                y2={padY}
-                stroke="#27272a"
-                strokeDasharray="4 4"
-              />
+              <line x1={padX} y1={padY} x2={svgWidth - padX} y2={padY} stroke="#27272a" strokeDasharray="4 4" />
               <line
                 x1={padX}
                 y1={svgHeight - padY}
@@ -471,10 +520,20 @@ export default function BodyWeightTracker() {
                 strokeDasharray="4 4"
               />
 
-              {/* Shaded area under curve */}
               {areaPoints && <polygon points={areaPoints} fill="url(#weightAreaGrad)" />}
 
-              {/* Trend line */}
+              {rollingPolylinePoints && (
+                <polyline
+                  fill="none"
+                  stroke="#34d399"
+                  strokeWidth="2"
+                  strokeDasharray="5 3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={rollingPolylinePoints}
+                />
+              )}
+
               <polyline
                 fill="none"
                 stroke="#f59e0b"
@@ -484,7 +543,6 @@ export default function BodyWeightTracker() {
                 points={polylinePoints}
               />
 
-              {/* Data points & kg labels */}
               {chartPoints.map((pt) => (
                 <g key={pt.id}>
                   <circle
@@ -505,13 +563,7 @@ export default function BodyWeightTracker() {
                   >
                     {pt.weightKg}
                   </text>
-                  <text
-                    x={pt.x}
-                    y={svgHeight - 7}
-                    textAnchor="middle"
-                    fill="#71717a"
-                    fontSize="9"
-                  >
+                  <text x={pt.x} y={svgHeight - 7} textAnchor="middle" fill="#71717a" fontSize="9">
                     {pt.logDate.slice(5)}
                   </text>
                 </g>
@@ -521,7 +573,6 @@ export default function BodyWeightTracker() {
         )}
       </div>
 
-      {/* Logged Weight Entries */}
       <div className="p-5 rounded-2xl bg-zinc-900 border border-zinc-800 space-y-3">
         <h3 className="text-sm font-semibold text-white uppercase tracking-wider">
           Weight History ({reversedEntries.length})
@@ -532,17 +583,13 @@ export default function BodyWeightTracker() {
         ) : (
           <div className="divide-y divide-zinc-800">
             {reversedEntries.map((item, idx) => {
-              // Compare against previous chronological entry (which is right after in reversedEntries)
               const prevChronological = reversedEntries[idx + 1];
               const diffFromPrev = prevChronological
                 ? item.weightKg - prevChronological.weightKg
                 : null;
 
               return (
-                <div
-                  key={item.id}
-                  className="py-3 flex items-center justify-between gap-4"
-                >
+                <div key={item.id} className="py-3 flex items-center justify-between gap-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="text-sm font-bold text-white">{item.weightKg} kg</span>
                     <span className="text-xs text-zinc-400 flex items-center gap-1">
@@ -562,9 +609,7 @@ export default function BodyWeightTracker() {
                           : `${diffFromPrev.toFixed(1)} kg`}
                       </span>
                     )}
-                    {item.notes && (
-                      <span className="text-xs text-zinc-500 italic">— {item.notes}</span>
-                    )}
+                    {item.notes && <span className="text-xs text-zinc-500 italic">— {item.notes}</span>}
                   </div>
 
                   <button
