@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import AuthPage from './components/AuthPage';
 import MacroDashboard from './components/MacroDashboard';
@@ -10,6 +10,18 @@ import { Dumbbell, Flame, Scale, User, LogOut } from 'lucide-react';
 function AppShell() {
   const { user, isAuthenticated, logout } = useAuth();
   const [activeTab, setActiveTab] = useState('macros');
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      logout();
+      setActiveTab('macros');
+    };
+
+    window.addEventListener('ironbulk:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('ironbulk:unauthorized', handleUnauthorized);
+    };
+  }, [logout]);
 
   if (!isAuthenticated) {
     return <AuthPage />;
@@ -79,9 +91,9 @@ function AppShell() {
             title="Edit daily targets"
             className="text-xs text-zinc-400 hover:text-zinc-200 hidden md:inline transition cursor-pointer"
           >
-            Athlete: <strong className="text-white">{user.username}</strong> • Target:{' '}
-            <strong className="text-amber-400">{user.dailyCalorieTarget} kcal</strong> /{' '}
-            <strong className="text-amber-400">{user.dailyProteinTarget}g P</strong>
+            Athlete: <strong className="text-white">{user?.username}</strong> • Target:{' '}
+            <strong className="text-amber-400">{user?.dailyCalorieTarget} kcal</strong> /{' '}
+            <strong className="text-amber-400">{user?.dailyProteinTarget}g P</strong>
           </button>
           <button
             onClick={logout}
