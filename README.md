@@ -1,16 +1,35 @@
-# React + Vite
+# IRON BULK
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Full-stack hypertrophy, macro telemetry, and lean-bulking web application built for metric-driven training and nutrition tracking.
 
-Currently, two official plugins are available:
+## Tech Stack
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+- **Frontend:** React, Vite, Tailwind CSS, Axios, Lucide Icons
+- **Backend:** Spring Boot, REST APIs, JWT Authentication
+- **Database:** MySQL
 
-## React Compiler
+## Key Features
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+- **Authentication & Session Reliability:** JWT-based auth, `axiosClient` interceptors, `401`/`403` auto-logout with `ironbulk:unauthorized` sync, and global React `ErrorBoundary`.
+- **Daily Macro Telemetry (`MacroDashboard.jsx`):** Weighed meal logging, presets, progress tracking, multi-day trend rows, and CSV export.
+- **Workout Telemetry (`WorkoutTracker.jsx`):** Session logging, draft set builder (move, duplicate, remove), Epley 1RM & PR detection, repeat-session flow, filtering, and CSV export.
+- **Body Weight Telemetry (`BodyWeightTracker.jsx`):** Local `YYYY-MM-DD` weigh-ins, rolling averages, SVG trend chart with 7-log rolling overlay, and JSON backup export.
+- **Athlete Targets (`AthleteProfile.jsx`):** Configurable daily calorie and protein targets synced across the header.
 
-## Expanding the ESLint configuration
+## Project Structure (Frontend)
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+```text
+src/
+├── api/
+│   └── axiosClient.js
+├── components/
+│   ├── AthleteProfile.jsx
+│   ├── AuthPage.jsx
+│   ├── BodyWeightTracker.jsx
+│   ├── ErrorBoundary.jsx
+│   ├── MacroDashboard.jsx
+│   └── WorkoutTracker.jsx
+├── context/
+│   └── AuthContext.jsx
+├── App.jsx
+└── main.jsx
